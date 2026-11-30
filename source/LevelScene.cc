@@ -10,7 +10,7 @@ LevelScene::LevelScene(const std::string& level_file_path)
 }
 
 const std::vector<BgLayerConfig>& LevelScene::get_active_backgrounds(void) const {
-  if (this->current_room != nullptr && !this->current_room->backgrounds.empty()) {
+  if (this->current_room != nullptr) {
     return this->current_room->backgrounds;
   }
   return this->level_data.backgrounds;

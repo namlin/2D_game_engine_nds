@@ -17,7 +17,7 @@ void AssetManager::clear_assets(void) {
   }
 
   // Unload tiled backgrounds from RAM:
-  for (const auto& bg_id : this->loaded_tiled_bgs) {
+  for (const auto& [bg_id, path] : this->loaded_tiled_bgs) {
     NF_UnloadTiledBg(bg_id.c_str());
   }
   this->loaded_tiled_bgs.clear();
@@ -59,8 +59,14 @@ u16 AssetManager::get_sprite_id(const std::string& id) const {
 
 void AssetManager::load_tiled_bg(const std::string& bg_id,
                                  const std::string& file_path, u16 width, u16 height) {
-  if (this->loaded_tiled_bgs.find(bg_id) != this->loaded_tiled_bgs.end()) {
-    return;
+  auto it = this->loaded_tiled_bgs.find(bg_id);
+  if (it != this->loaded_tiled_bgs.end()) {
+    if (it->second == file_path) {
+      return;
+    }
+    // A different background file is using the same bg_id (e.g. "bg3"); unload the previous one first:
+    NF_UnloadTiledBg(bg_id.c_str());
+    this->loaded_tiled_bgs.erase(it);
   }
 
   NF_LoadTiledBg(file_path.c_str(), bg_id.c_str(), width, height);
@@ -80,7 +86,7 @@ void AssetManager::load_tiled_bg(const std::string& bg_id,
     }
   }
 
-  this->loaded_tiled_bgs.insert(bg_id);
+  this->loaded_tiled_bgs[bg_id] = file_path;
 }
 
 void AssetManager::unload_tiled_bg(const std::string& bg_id) {

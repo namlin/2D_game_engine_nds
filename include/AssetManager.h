@@ -10,7 +10,7 @@
 
 class AssetManager {
  private:
-  std::set<std::string> loaded_tiled_bgs;
+  std::unordered_map<std::string, std::string> loaded_tiled_bgs;
   std::unordered_map<std::string, u16> sprite_gfx_slots;
   std::unordered_map<std::string, u16> sprite_gfx_ids;
   std::unordered_map<std::string, u16> sprite_pal_ids;
