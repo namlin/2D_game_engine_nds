@@ -1609,23 +1609,36 @@ void LevelScene::spawn_enemy_from_config(const EnemySpawnConfig& cfg) {
   u8 slot = this->free_menace_slots.back();
   this->free_menace_slots.pop_back();
 
-  NF_Create3dSprite(slot, gfx_id, pal_id, cfg.x - this->camera_x, cfg.y - this->camera_y);
+  s16 spawn_x = cfg.x;
+  s16 spawn_y = cfg.y;
   if (cfg.is_boss) {
-    // Scale boss sprite 1.5x larger (96/64) in 3D hardware:
-    NF_Scale3dSprite(slot, 96, 96);
+    s32 left_lim = (this->current_room != nullptr) ? ROOM_WALL_THICKNESS : 8;
+    s32 right_lim = (this->current_room != nullptr)
+                        ? (this->active_world_width - ROOM_WALL_THICKNESS - cfg.width)
+                        : (this->active_world_width - cfg.width - 8);
+    spawn_x = static_cast<s16>((left_lim + right_lim) / 2);
+  }
+
+  NF_Create3dSprite(slot, gfx_id, pal_id, spawn_x - this->camera_x, spawn_y - this->camera_y);
+  if (cfg.is_boss) {
+    if (cfg.width < 64) {
+      NF_Scale3dSprite(slot, 96, 96);
+    }
     this->room_has_boss = true;
     this->boss_max_hp = cfg.hp;
   }
 
   Entity new_enemy = registry->create_entity();
-  new_enemy.add_component<TransformComponent>(Vec2f(cfg.x, cfg.y));
-  new_enemy.add_component<RigidBodyComponent>(Vec2f(-cfg.speed, 0));
+  new_enemy.add_component<TransformComponent>(Vec2f(spawn_x, spawn_y));
+  new_enemy.add_component<RigidBodyComponent>(Vec2f(cfg.is_boss ? 0 : -cfg.speed, 0));
   new_enemy.add_component<SpriteComponent>(
     0, slot, gfx_id, pal_id, cfg.width, cfg.height, true, false
   );
 
   if (cfg.num_frames > 1) {
-    new_enemy.add_component<AnimationComponent>(cfg.num_frames, cfg.anim_speed, true);
+    new_enemy.add_component<AnimationComponent>(
+      cfg.num_frames, cfg.anim_speed, true, 0, cfg.is_boss
+    );
   }
 
   new_enemy.add_component<CircleColliderComponent>(cfg.collider_radius, cfg.width, cfg.height);
@@ -1747,12 +1760,89 @@ void LevelScene::update_menaces(void) {
       continue;
     }
 
-    // Move to the player position at the enemy's individual speed if homing is enabled:
-    if (has_player && menace_entity.has_component<RigidBodyComponent>() && menace_entity.has_component<EnemyComponent>()) {
-      const auto& enemy = menace_entity.get_component<EnemyComponent>();
+    // Update enemy / Boss movement:
+    if (menace_entity.has_component<RigidBodyComponent>() && menace_entity.has_component<EnemyComponent>()) {
+      auto& enemy = menace_entity.get_component<EnemyComponent>();
       auto& rb = menace_entity.get_component<RigidBodyComponent>();
 
-      if (enemy.homing) {
+      if (enemy.is_boss) {
+        // Boss (Death) floating movement pattern within room limits:
+        // Phase 0: Center -> Left
+        // Phase 1: Left -> Right
+        // Phase 2: Semi-circle from Right -> Left
+        // Phase 3: Left -> Center (and repeat)
+        rb.velocity.x = 0;
+        rb.velocity.y = 0;
+
+        s32 bw = 64;
+        s32 bh = 64;
+        if (menace_entity.has_component<SpriteComponent>()) {
+          bw = menace_entity.get_component<SpriteComponent>().width;
+          bh = menace_entity.get_component<SpriteComponent>().height;
+        }
+
+        s32 min_x = (this->current_room != nullptr) ? ROOM_WALL_THICKNESS : 8;
+        s32 max_x = (this->current_room != nullptr)
+                        ? (max_w - ROOM_WALL_THICKNESS - bw)
+                        : (max_w - bw - 8);
+        if (max_x < min_x) {
+          max_x = min_x;
+        }
+        s32 center_x = (min_x + max_x) / 2;
+
+        s32 min_y = (this->current_room != nullptr) ? (ROOM_CEILING_THICKNESS + 4) : 16;
+        s32 max_y = std::max<s32>(min_y + 16, this->active_ground_y - bh - 4);
+        s32 base_y = std::clamp<s32>(36, min_y, max_y);
+
+        s32 step_px = std::clamp<s32>(enemy.speed, 1, 2);
+        s32 float_bob = (sinLerp(static_cast<s16>((global_frame_counter * 256) & 0x7FFF)) * 5) >> 12;
+
+        if (enemy.boss_phase == 0) {
+          // Move from Center to Left:
+          transform.position.x -= step_px;
+          transform.position.y = base_y + float_bob;
+          if (transform.position.x <= min_x) {
+            transform.position.x = min_x;
+            enemy.boss_phase = 1;
+          }
+        } else if (enemy.boss_phase == 1) {
+          // Move from Left to Right:
+          transform.position.x += step_px;
+          transform.position.y = base_y + float_bob;
+          if (transform.position.x >= max_x) {
+            transform.position.x = max_x;
+            enemy.boss_phase = 2;
+            enemy.boss_angle = 0;
+          }
+        } else if (enemy.boss_phase == 2) {
+          // Move in a semi-circle from Right (angle=0) to Left (angle=16384 = pi):
+          s32 rx = (max_x - min_x) / 2;
+          s32 ry = std::max<s32>(16, max_y - base_y);
+          enemy.boss_angle += 96 * step_px;
+
+          if (enemy.boss_angle >= 16384) {
+            transform.position.x = min_x;
+            transform.position.y = base_y;
+            enemy.boss_phase = 3;
+            enemy.boss_angle = 0;
+          } else {
+            s16 ang = static_cast<s16>(enemy.boss_angle);
+            transform.position.x = center_x + ((rx * cosLerp(ang)) >> 12);
+            transform.position.y = base_y + ((ry * sinLerp(ang)) >> 12);
+          }
+        } else {
+          // Phase 3: Move from Left back to Center, then restart at Phase 0:
+          transform.position.x += step_px;
+          transform.position.y = base_y + float_bob;
+          if (transform.position.x >= center_x) {
+            transform.position.x = center_x;
+            enemy.boss_phase = 0;
+          }
+        }
+
+        transform.position.x = std::clamp<s32>(transform.position.x, min_x, max_x);
+        transform.position.y = std::clamp<s32>(transform.position.y, min_y, max_y);
+      } else if (has_player && enemy.homing) {
         s32 menace_cx = transform.position.x + (MENACE_WIDTH / 2);
         s32 menace_cy = transform.position.y + (MENACE_HEIGHT / 2);
 

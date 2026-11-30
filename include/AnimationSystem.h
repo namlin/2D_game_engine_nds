@@ -57,6 +57,24 @@ class AnimationSystem : public System {
 
           if (effective_frames <= 1) {
             animation.current_frame = animation.first_frame;
+          } else if (animation.is_ping_pong_hold) {
+            // Advance 0 -> 1 -> 2 -> 3, wait on 3, then reverse 2 -> 1 -> 0, and repeat:
+            static constexpr u32 HOLD_LAST_STEPS = 3;
+            u32 n_frames = static_cast<u32>(effective_frames);
+            u32 reverse_steps = n_frames - 1;
+            u32 cycle_len = n_frames + HOLD_LAST_STEPS + reverse_steps;
+            u32 step = elapsed_frames % cycle_len;
+            u16 offset = 0;
+
+            if (step < n_frames) {
+              offset = static_cast<u16>(step);
+            } else if (step < n_frames + HOLD_LAST_STEPS) {
+              offset = static_cast<u16>(n_frames - 1);
+            } else {
+              u32 rev_idx = step - (n_frames + HOLD_LAST_STEPS);
+              offset = static_cast<u16>((n_frames - 2) - rev_idx);
+            }
+            animation.current_frame = animation.first_frame + offset;
           } else if (animation.is_loop) {
             animation.current_frame = animation.first_frame + (elapsed_frames % effective_frames);
           } else {
