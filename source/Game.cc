@@ -186,6 +186,11 @@ void Game::update(void) {
   // Increment global tick counter (used by AnimationSystem and timed events)
   global_frame_counter++;
 
+  // Refill Maxmod audio stream buffer from NitroFS:
+  if (this->audio_streamer != nullptr) {
+    this->audio_streamer->update();
+  }
+
   this->scene_manager->update(this->delta_time);
 }
 

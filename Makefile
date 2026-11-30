@@ -177,8 +177,9 @@ ifneq ($(SOURCES_AUDIO),)
     NDSTOOL_ARGS	+= -d $(SOUNDBANKDIR)
 endif
 
-# Make the NDS ROM depend on the filesystem only if it is needed
-$(ROM): $(NITROFSDIR)
+# Make the NDS ROM depend on the filesystem and all files inside it
+NITROFS_FILES	:= $(shell find -L $(NITROFSDIR) -type f)
+$(ROM): $(NITROFSDIR) $(NITROFS_FILES)
 endif
 
 # Combine the title strings
