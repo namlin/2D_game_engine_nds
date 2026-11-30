@@ -126,6 +126,21 @@ bool LevelLoader::load_from_file(const std::string& file_path, LevelData& out_da
       }
     }
 
+    else if (strcmp(cmd, "RENDER_BOUNDS") == 0) {
+      // RENDER_BOUNDS <0|1|false|true>
+      char val_buf[16] = {};
+      if (sscanf(ptr, "%*s %15s", val_buf) == 1) {
+        bool flag = (strcmp(val_buf, "1") == 0 ||
+                     strcmp(val_buf, "true") == 0 ||
+                     strcmp(val_buf, "TRUE") == 0);
+        if (current_room != nullptr) {
+          current_room->render_bounds_override = flag ? 1 : 0;
+        } else {
+          out_data.render_bounds = flag;
+        }
+      }
+    }
+
     else if (strcmp(cmd, "BGM") == 0) {
       char path_buf[128] = {};
       unsigned int rate = 22050;
@@ -140,12 +155,12 @@ bool LevelLoader::load_from_file(const std::string& file_path, LevelData& out_da
     else if (strcmp(cmd, "BG") == 0) {
       // BG <layer> <bg_id> <file_path> <width> <height> <priority> <scroll_speed_x> <stream_total_width> [scroll_speed_y]
       unsigned int layer = 3, width = 256, height = 256, prio = 3;
-      int scroll_speed_x = 0, stream_w = 0, scroll_speed_y = 0;
+      int scroll_speed_x = 0, param8 = 0, param9 = 0;
       char id_buf[64] = {};
       char path_buf[128] = {};
       int matched = sscanf(ptr, "%*s %u %63s %127s %u %u %u %d %d %d",
                            &layer, id_buf, path_buf, &width, &height, &prio,
-                           &scroll_speed_x, &stream_w, &scroll_speed_y);
+                           &scroll_speed_x, &param8, &param9);
       if (matched >= 7) {
         BgLayerConfig bg;
         bg.layer = static_cast<u8>(layer);
@@ -155,8 +170,19 @@ bool LevelLoader::load_from_file(const std::string& file_path, LevelData& out_da
         bg.height = static_cast<u16>(height);
         bg.priority = static_cast<u8>(prio);
         bg.scroll_speed_x = scroll_speed_x;
-        bg.stream_total_width = (matched >= 8) ? stream_w : 0;
-        bg.scroll_speed_y = (matched >= 9) ? scroll_speed_y : 0;
+        if (matched == 8) {
+          // If 8th value is < 256, user omitted stream_total_width and passed scroll_speed_y:
+          if (param8 >= 256) {
+            bg.stream_total_width = param8;
+            bg.scroll_speed_y = 0;
+          } else {
+            bg.stream_total_width = 0;
+            bg.scroll_speed_y = param8;
+          }
+        } else if (matched >= 9) {
+          bg.stream_total_width = (param8 >= 256) ? param8 : 0;
+          bg.scroll_speed_y = param9;
+        }
         if (current_room != nullptr) {
           current_room->backgrounds.push_back(bg);
         } else {

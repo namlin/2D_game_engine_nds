@@ -104,6 +104,7 @@ private:
   const std::vector<PropSpawnConfig> &get_active_props_config(void) const;
   const std::vector<EnemySpawnConfig> &get_active_enemies_config(void) const;
   const RandomSpawnerConfig &get_active_spawner(void) const;
+  bool should_render_bounds(void) const;
 
   void setup_default_level_data(void);
   void init_3D_sprites(void);

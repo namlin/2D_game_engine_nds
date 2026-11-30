@@ -32,6 +32,13 @@ const RandomSpawnerConfig& LevelScene::get_active_spawner(void) const {
   return (this->current_room != nullptr) ? this->current_room->spawner : this->level_data.spawner;
 }
 
+bool LevelScene::should_render_bounds(void) const {
+  if (this->current_room != nullptr && this->current_room->render_bounds_override != -1) {
+    return this->current_room->render_bounds_override != 0;
+  }
+  return this->level_data.render_bounds;
+}
+
 const RoomData* LevelScene::find_room(int room_id) const {
   for (const auto& room : this->level_data.rooms) {
     if (room.id == room_id) {
@@ -168,6 +175,10 @@ void LevelScene::setup_room_backgrounds(void) {
 
     BgRuntimeState state;
     state.config = bg;
+    u8 bg_slot = NF_TILEDBG_LAYERS[0][bg.layer].bgslot;
+    if (bg_slot < NF_SLOTS_TBG && NF_TILEDBG[bg_slot].width >= 256) {
+      state.config.width = NF_TILEDBG[bg_slot].width;
+    }
     state.scroll_x = 0;
     state.scroll_y = 0;
     state.last_chunk = 0;
@@ -227,10 +238,18 @@ void LevelScene::spawn_visual_tile(u16 gfx_id, u16 pal_id, s16 x, s16 y, u16 w, 
 
 void LevelScene::spawn_platforms(void) {
   AssetManager* asset_manager = Game::get_instance()->get_asset_manager();
+  bool draw_bounds = this->should_render_bounds();
 
   // 1. Spawn configured room/level platforms & interior walls:
+  //    Elevated platforms and explicit interior WALLs are always rendered;
+  //    only the ground floor (plat.y >= active_ground_y) is hidden when draw_bounds is false.
   const auto& platforms = this->get_active_platforms();
   for (const auto& plat : platforms) {
+    bool is_ground_floor = !plat.is_solid_wall && (plat.y >= this->active_ground_y);
+    if (is_ground_floor && !draw_bounds) {
+      continue;
+    }
+
     u16 gfx_id = asset_manager->get_gfx_id(plat.sprite_id);
     u16 pal_id = asset_manager->get_pal_id(plat.sprite_id);
     if (gfx_id == 255 || pal_id == 255) {
@@ -245,16 +264,18 @@ void LevelScene::spawn_platforms(void) {
         }
       }
     } else {
-      // Tile 32x16 horizontal stone segments:
-      for (s16 offset_x = 0; offset_x < static_cast<s16>(plat.width); offset_x += 32) {
-        this->spawn_visual_tile(gfx_id, pal_id, plat.x + offset_x, plat.y, 32, plat.height);
+      // Tile 32x16 horizontal stone segments across width and height:
+      for (s16 offset_y = 0; offset_y < static_cast<s16>(plat.height); offset_y += 16) {
+        for (s16 offset_x = 0; offset_x < static_cast<s16>(plat.width); offset_x += 32) {
+          this->spawn_visual_tile(gfx_id, pal_id, plat.x + offset_x, plat.y + offset_y, 32, 16);
+        }
       }
     }
   }
 
-  // 2. In Metroidvania multi-room mode, build the room's enclosing Stone Ceiling and Left/Right Stone Walls,
-  //    leaving open doorways only where DOOR connections exist:
-  if (this->current_room != nullptr) {
+  // 2. In Metroidvania multi-room mode, only render the room's enclosing Stone Ceiling and Left/Right Stone Walls
+  //    if draw_bounds is true (collision logic remains active either way):
+  if (this->current_room != nullptr && draw_bounds) {
     u16 plat_gfx = asset_manager->get_gfx_id("Platform");
     u16 plat_pal = asset_manager->get_pal_id("Platform");
     u16 wall_gfx = asset_manager->get_gfx_id("Wall");

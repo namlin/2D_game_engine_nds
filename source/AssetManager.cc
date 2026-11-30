@@ -1,5 +1,7 @@
 #include "../include/AssetManager.h"
 
+#include <cstring>
+
 AssetManager::AssetManager(void) : next_available_slot(0) {}
 
 AssetManager::~AssetManager(void) {
@@ -62,6 +64,22 @@ void AssetManager::load_tiled_bg(const std::string& bg_id,
   }
 
   NF_LoadTiledBg(file_path.c_str(), bg_id.c_str(), width, height);
+
+  // Ensure NF_TILEDBG width/height match actual loaded .map buffer size so NFlib never reads out of bounds:
+  for (u8 slot = 0; slot < NF_SLOTS_TBG; slot++) {
+    if (!NF_TILEDBG[slot].available && strcmp(NF_TILEDBG[slot].name, bg_id.c_str()) == 0) {
+      u32 blocks_y = (height >= 256) ? (height / 256) : 1;
+      u32 total_blocks = NF_TILEDBG[slot].mapsize / 2048;
+      if (total_blocks > 0 && blocks_y > 0) {
+        u16 actual_width = static_cast<u16>((total_blocks / blocks_y) * 256);
+        if (actual_width >= 256 && actual_width != NF_TILEDBG[slot].width) {
+          NF_TILEDBG[slot].width = actual_width;
+        }
+      }
+      break;
+    }
+  }
+
   this->loaded_tiled_bgs.insert(bg_id);
 }
 

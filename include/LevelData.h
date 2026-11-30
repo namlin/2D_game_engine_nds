@@ -116,8 +116,9 @@ struct RoomData {
   std::string name = "ROOM 0";
   u8 screens_w = 1;  // n1 * 256 px
   u8 screens_h = 1;  // n2 * 192 px
-  s32 ground_y = 176;
+  s32 ground_y = 160;
   bool is_boss_room = false;
+  int render_bounds_override = -1;  // -1 = use level default, 0 = false (hide walls/floor/ceiling), 1 = true (render)
 
   // Optional custom BGM for this room (e.g. Boss Room music); empty = use level default BGM:
   BgmConfig custom_bgm;
@@ -148,9 +149,10 @@ struct LevelData {
 
   // Platformer & gravity mode (e.g. Castlevania level):
   bool platformer = false;
+  bool render_bounds = true;  // Whether to render visual sprites for walls, floor, and ceiling (collision always active)
   s32 gravity = 6;           // Vertical acceleration in 1/64 px per frame^2
   s32 jump_velocity = -196;  // Jump impulse in 1/64 px per frame
-  s32 ground_y = 176;        // Solid floor Y coordinate in world space
+  s32 ground_y = 160;        // Solid floor Y coordinate in world space (192 - 32 = 160)
 
   BgmConfig bgm;
   PlayerConfig player;
