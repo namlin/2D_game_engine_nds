@@ -240,13 +240,13 @@ void LevelScene::spawn_platforms(void) {
   AssetManager* asset_manager = Game::get_instance()->get_asset_manager();
   bool draw_bounds = this->should_render_bounds();
 
-  // 1. Spawn configured room/level platforms & interior walls:
-  //    Elevated platforms and explicit interior WALLs are always rendered;
-  //    only the ground floor (plat.y >= active_ground_y) is hidden when draw_bounds is false.
+  // 1. Spawn configured room/level platforms, floors (e.g. BG2_Floor), & interior walls:
   const auto& platforms = this->get_active_platforms();
   for (const auto& plat : platforms) {
-    bool is_ground_floor = !plat.is_solid_wall && (plat.y >= this->active_ground_y);
-    if (is_ground_floor && !draw_bounds) {
+    bool is_default_bound_floor = !plat.is_solid_wall &&
+                                  (plat.y >= this->active_ground_y) &&
+                                  (plat.sprite_id == "Platform");
+    if (is_default_bound_floor && !draw_bounds) {
       continue;
     }
 
@@ -256,19 +256,20 @@ void LevelScene::spawn_platforms(void) {
       continue;
     }
 
-    if (plat.sprite_id == "Wall") {
-      // Tile 16x32 vertical stone segments:
-      for (s16 offset_y = 0; offset_y < static_cast<s16>(plat.height); offset_y += 32) {
-        for (s16 offset_x = 0; offset_x < static_cast<s16>(plat.width); offset_x += 16) {
-          this->spawn_visual_tile(gfx_id, pal_id, plat.x + offset_x, plat.y + offset_y, 16, 32);
-        }
+    // Look up the sprite asset's native segment dimensions (e.g. 256x32 for BG2_Floor, 32x16 for Platform, 16x32 for Wall):
+    u16 seg_w = (plat.sprite_id == "Wall") ? 16 : 32;
+    u16 seg_h = (plat.sprite_id == "Wall") ? 32 : 16;
+    for (const auto& asset : this->level_data.sprite_assets) {
+      if (asset.sprite_id == plat.sprite_id) {
+        seg_w = asset.width;
+        seg_h = asset.height;
+        break;
       }
-    } else {
-      // Tile 32x16 horizontal stone segments across width and height:
-      for (s16 offset_y = 0; offset_y < static_cast<s16>(plat.height); offset_y += 16) {
-        for (s16 offset_x = 0; offset_x < static_cast<s16>(plat.width); offset_x += 32) {
-          this->spawn_visual_tile(gfx_id, pal_id, plat.x + offset_x, plat.y + offset_y, 32, 16);
-        }
+    }
+
+    for (s16 offset_y = 0; offset_y < static_cast<s16>(plat.height); offset_y += seg_h) {
+      for (s16 offset_x = 0; offset_x < static_cast<s16>(plat.width); offset_x += seg_w) {
+        this->spawn_visual_tile(gfx_id, pal_id, plat.x + offset_x, plat.y + offset_y, seg_w, seg_h);
       }
     }
   }
