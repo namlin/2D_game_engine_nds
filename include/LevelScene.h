@@ -26,6 +26,18 @@ class LevelScene : public Scene {
   std::string level_file_path;
   LevelData level_data;
 
+  // Active room state (points to current room in multi-room Metroidvania levels, or nullptr in single-room levels):
+  const RoomData* current_room = nullptr;
+  int current_room_id = 0;
+  s32 active_world_width = 256;
+  s32 active_world_height = 192;
+  s32 active_ground_y = 176;
+  std::string current_bgm_path = "";
+
+  // Boss tracking in boss rooms:
+  bool room_has_boss = false;
+  int boss_max_hp = 0;
+
   int player_lives = 1;
   s16 player_speed = 2;
   u16 player_width = PLAYER_WIDTH;
@@ -65,7 +77,7 @@ class LevelScene : public Scene {
   std::vector<Entity> active_bullets;
   u8 shoot_cooldown = 0;
 
-  // Furniture / Prop / Platform visual management (3D sprite slots 41..120):
+  // Furniture / Prop / Platform / Wall visual management (3D sprite slots 41..250):
   std::vector<u8> free_prop_slots;
   std::vector<Entity> active_props;
 
@@ -74,10 +86,24 @@ class LevelScene : public Scene {
 
   u32 last_update_tick = 0;
 
+  const std::vector<PlatformConfig>& get_active_platforms(void) const;
+  const std::vector<PropSpawnConfig>& get_active_props_config(void) const;
+  const std::vector<EnemySpawnConfig>& get_active_enemies_config(void) const;
+  const RandomSpawnerConfig& get_active_spawner(void) const;
+
   void setup_default_level_data(void);
   void init_3D_sprites(void);
   void setup_level_assets_and_bgs(void);
+  void play_bgm_if_changed(const BgmConfig& bgm);
+  const RoomData* find_room(int room_id) const;
+  void load_room(int room_id, s16 spawn_x, s16 spawn_y, bool preserve_vy = false);
+  bool is_in_door_span(ExitSide side, s32 entity_min, s32 entity_max) const;
+  bool segment_overlaps_door(ExitSide side, s32 seg_min, s32 seg_max) const;
+  bool check_room_transitions(TransformComponent& transform);
+  bool is_over_bottom_exit(s32 player_x) const;
+  void spawn_visual_tile(u16 gfx_id, u16 pal_id, s16 x, s16 y, u16 w, u16 h);
   void spawn_platforms(void);
+  void cleanup_room_entities(void);
   void cleanup_entities(void);
   void spawn_player(s16 spawn_x, s16 spawn_y);
   void update_camera(void);

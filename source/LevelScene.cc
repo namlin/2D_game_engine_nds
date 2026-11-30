@@ -1,9 +1,52 @@
 #include "../include/LevelScene.h"
 #include "../include/Game.h"
 
+static constexpr s32 ROOM_WALL_THICKNESS = 16;
+static constexpr s32 ROOM_CEILING_THICKNESS = 16;
+
 LevelScene::LevelScene(const std::string& level_file_path)
     : level_file_path(level_file_path) {
   this->init_3D_sprites();
+}
+
+const std::vector<PlatformConfig>& LevelScene::get_active_platforms(void) const {
+  return (this->current_room != nullptr) ? this->current_room->platforms : this->level_data.platforms;
+}
+
+const std::vector<PropSpawnConfig>& LevelScene::get_active_props_config(void) const {
+  return (this->current_room != nullptr) ? this->current_room->props : this->level_data.props;
+}
+
+const std::vector<EnemySpawnConfig>& LevelScene::get_active_enemies_config(void) const {
+  return (this->current_room != nullptr) ? this->current_room->enemies : this->level_data.enemies;
+}
+
+const RandomSpawnerConfig& LevelScene::get_active_spawner(void) const {
+  return (this->current_room != nullptr) ? this->current_room->spawner : this->level_data.spawner;
+}
+
+const RoomData* LevelScene::find_room(int room_id) const {
+  for (const auto& room : this->level_data.rooms) {
+    if (room.id == room_id) {
+      return &room;
+    }
+  }
+  return this->level_data.rooms.empty() ? nullptr : &this->level_data.rooms.front();
+}
+
+void LevelScene::play_bgm_if_changed(const BgmConfig& bgm) {
+  AudioStreamer* audio_streamer = Game::get_instance()->get_audio_streamer();
+  if (audio_streamer == nullptr || bgm.file_path.empty()) {
+    return;
+  }
+
+  // Keep music streaming continuously if moving between rooms that share the same track:
+  if (this->current_bgm_path == bgm.file_path && audio_streamer->is_active()) {
+    return;
+  }
+
+  this->current_bgm_path = bgm.file_path;
+  audio_streamer->play(bgm.file_path, bgm.sample_rate, bgm.loop);
 }
 
 void LevelScene::setup_default_level_data(void) {
@@ -47,10 +90,10 @@ void LevelScene::init_3D_sprites(void) {
   }
   this->active_bullets.clear();
 
-  // Pool of available 3D sprite slots for Furniture / Props / Platforms (slots 41 to 120):
+  // Pool of available 3D sprite slots for Furniture / Props / Platforms / Walls (slots 41 to 250):
   this->free_prop_slots.clear();
-  for (u8 slot = 41; slot <= 120; slot++) {
-    this->free_prop_slots.push_back(slot);
+  for (u16 slot = 41; slot <= 250; slot++) {
+    this->free_prop_slots.push_back(static_cast<u8>(slot));
   }
   this->active_props.clear();
 
@@ -120,61 +163,118 @@ void LevelScene::setup_level_assets_and_bgs(void) {
   REG_BG0CNT = (REG_BG0CNT & ~3) | (this->level_data.sprite_layer_priority & 3);
 }
 
-void LevelScene::spawn_platforms(void) {
-  if (this->level_data.platforms.empty()) {
+bool LevelScene::is_in_door_span(ExitSide side, s32 entity_min, s32 entity_max) const {
+  if (this->current_room == nullptr) {
+    return false;
+  }
+  for (const auto& conn : this->current_room->connections) {
+    if (conn.side == side) {
+      // Allow passage if the player fits within the doorway gap (with 4px tolerance):
+      if (entity_min >= conn.span_min - 4 && entity_max <= conn.span_max + 4) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool LevelScene::segment_overlaps_door(ExitSide side, s32 seg_min, s32 seg_max) const {
+  if (this->current_room == nullptr) {
+    return false;
+  }
+  for (const auto& conn : this->current_room->connections) {
+    if (conn.side == side) {
+      if (seg_max > conn.span_min && seg_min < conn.span_max) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void LevelScene::spawn_visual_tile(u16 gfx_id, u16 pal_id, s16 x, s16 y, u16 w, u16 h) {
+  if (this->free_prop_slots.empty() || gfx_id == 255 || pal_id == 255) {
     return;
   }
 
-  Game* game = Game::get_instance();
-  Registry* registry = game->get_registry();
-  AssetManager* asset_manager = game->get_asset_manager();
+  Registry* registry = Game::get_instance()->get_registry();
+  u8 slot = this->free_prop_slots.back();
+  this->free_prop_slots.pop_back();
 
-  for (const auto& plat : this->level_data.platforms) {
+  NF_Create3dSprite(slot, gfx_id, pal_id, x - this->camera_x, y - this->camera_y);
+
+  Entity seg = registry->create_entity();
+  seg.add_component<TransformComponent>(Vec2f(x, y));
+  seg.add_component<SpriteComponent>(0, slot, gfx_id, pal_id, w, h, true, false);
+
+  this->active_props.push_back(seg);
+}
+
+void LevelScene::spawn_platforms(void) {
+  AssetManager* asset_manager = Game::get_instance()->get_asset_manager();
+
+  // 1. Spawn configured room/level platforms & interior walls:
+  const auto& platforms = this->get_active_platforms();
+  for (const auto& plat : platforms) {
     u16 gfx_id = asset_manager->get_gfx_id(plat.sprite_id);
     u16 pal_id = asset_manager->get_pal_id(plat.sprite_id);
     if (gfx_id == 255 || pal_id == 255) {
       continue;
     }
 
-    // Tile 32x16 visual stone segments across the platform width:
-    u16 seg_w = 32;
-    u16 seg_h = plat.height;
-    for (s16 offset_x = 0; offset_x < static_cast<s16>(plat.width); offset_x += seg_w) {
-      if (this->free_prop_slots.empty()) {
-        break;
+    if (plat.sprite_id == "Wall") {
+      // Tile 16x32 vertical stone segments:
+      for (s16 offset_y = 0; offset_y < static_cast<s16>(plat.height); offset_y += 32) {
+        for (s16 offset_x = 0; offset_x < static_cast<s16>(plat.width); offset_x += 16) {
+          this->spawn_visual_tile(gfx_id, pal_id, plat.x + offset_x, plat.y + offset_y, 16, 32);
+        }
       }
+    } else {
+      // Tile 32x16 horizontal stone segments:
+      for (s16 offset_x = 0; offset_x < static_cast<s16>(plat.width); offset_x += 32) {
+        this->spawn_visual_tile(gfx_id, pal_id, plat.x + offset_x, plat.y, 32, plat.height);
+      }
+    }
+  }
 
-      u8 slot = this->free_prop_slots.back();
-      this->free_prop_slots.pop_back();
+  // 2. In Metroidvania multi-room mode, build the room's enclosing Stone Ceiling and Left/Right Stone Walls,
+  //    leaving open doorways only where DOOR connections exist:
+  if (this->current_room != nullptr) {
+    u16 plat_gfx = asset_manager->get_gfx_id("Platform");
+    u16 plat_pal = asset_manager->get_pal_id("Platform");
+    u16 wall_gfx = asset_manager->get_gfx_id("Wall");
+    u16 wall_pal = asset_manager->get_pal_id("Wall");
 
-      s16 seg_x = plat.x + offset_x;
-      s16 seg_y = plat.y;
+    // Top Stone Ceiling (y = 0..16 across 0..active_world_width):
+    if (plat_gfx != 255 && plat_pal != 255) {
+      for (s32 x = 0; x < this->active_world_width; x += 32) {
+        if (!this->segment_overlaps_door(ExitSide::TOP, x, x + 32)) {
+          this->spawn_visual_tile(plat_gfx, plat_pal, static_cast<s16>(x), 0, 32, 16);
+        }
+      }
+    }
 
-      NF_Create3dSprite(slot, gfx_id, pal_id, seg_x, seg_y);
+    // Left Stone Wall (x = 0..16) and Right Stone Wall (x = active_world_width - 16 .. active_world_width):
+    if (wall_gfx != 255 && wall_pal != 255) {
+      s32 wall_bottom = std::min<s32>(this->active_world_height, this->active_ground_y);
+      s16 right_wall_x = static_cast<s16>(this->active_world_width - ROOM_WALL_THICKNESS);
 
-      Entity seg = registry->create_entity();
-      seg.add_component<TransformComponent>(Vec2f(seg_x, seg_y));
-      seg.add_component<SpriteComponent>(0, slot, gfx_id, pal_id, seg_w, seg_h, true, false);
-
-      this->active_props.push_back(seg);
+      for (s32 y = ROOM_CEILING_THICKNESS; y < wall_bottom; y += 32) {
+        if (!this->segment_overlaps_door(ExitSide::LEFT, y, y + 32)) {
+          this->spawn_visual_tile(wall_gfx, wall_pal, 0, static_cast<s16>(y), 16, 32);
+        }
+        if (!this->segment_overlaps_door(ExitSide::RIGHT, y, y + 32)) {
+          this->spawn_visual_tile(wall_gfx, wall_pal, right_wall_x, static_cast<s16>(y), 16, 32);
+        }
+      }
     }
   }
 
   NF_Sort3dSprites();
 }
 
-void LevelScene::cleanup_entities(void) {
+void LevelScene::cleanup_room_entities(void) {
   Registry* registry = Game::get_instance()->get_registry();
-
-  if (NF_3DSPRITE[0].inuse) {
-    NF_Delete3dSprite(0);
-  }
-
-  if (this->player.is_alive()) {
-    this->player.remove_component<SpriteComponent>();
-    this->player.delete_entity();
-  }
-  this->player = Entity();
 
   for (auto& menace : this->active_menaces) {
     if (menace.has_component<SpriteComponent>()) {
@@ -182,6 +282,7 @@ void LevelScene::cleanup_entities(void) {
       u8 slot = sprite.id;
 
       if (slot < NF_3DSPRITES && NF_3DSPRITE[slot].inuse) {
+        NF_Scale3dSprite(slot, 64, 64);
         NF_Delete3dSprite(slot);
       }
 
@@ -232,9 +333,84 @@ void LevelScene::cleanup_entities(void) {
   }
 }
 
+void LevelScene::cleanup_entities(void) {
+  if (NF_3DSPRITE[0].inuse) {
+    NF_Delete3dSprite(0);
+  }
+
+  if (this->player.is_alive()) {
+    this->player.remove_component<SpriteComponent>();
+    this->player.delete_entity();
+  }
+  this->player = Entity();
+
+  this->cleanup_room_entities();
+}
+
+void LevelScene::load_room(int room_id, s16 spawn_x, s16 spawn_y, bool preserve_vy) {
+  const RoomData* room = this->find_room(room_id);
+  if (room == nullptr) {
+    return;
+  }
+
+  this->cleanup_room_entities();
+
+  this->current_room = room;
+  this->current_room_id = room->id;
+  this->active_world_width = room->get_width();
+  this->active_world_height = room->get_height();
+  this->active_ground_y = room->ground_y;
+
+  this->level_scroll_distance = 0;
+  this->next_prop_index = 0;
+  this->next_enemy_index = 0;
+  this->menace_spawn_timer = 30;
+  this->room_has_boss = false;
+  this->boss_max_hp = 0;
+
+  if (!preserve_vy) {
+    this->player_vy_sub = 0;
+    this->player_y_sub = 0;
+  }
+
+  this->last_safe_x = spawn_x;
+  this->last_safe_y = spawn_y;
+
+  if (this->player.is_alive() && this->player.has_component<TransformComponent>()) {
+    auto& pt = this->player.get_component<TransformComponent>();
+    pt.position.x = spawn_x;
+    pt.position.y = spawn_y;
+  } else {
+    this->spawn_player(spawn_x, spawn_y);
+  }
+
+  this->update_camera();
+  this->update_backgrounds();
+
+  this->spawn_platforms();
+  this->spawn_scripted_entities();
+
+  Registry* registry = Game::get_instance()->get_registry();
+  if (registry != nullptr) {
+    registry->update();
+  }
+
+  // Switch music only if the room specifies a different BGM (e.g. Boss Room music)
+  // or if returning from a Boss Room back to the level's default BGM:
+  const BgmConfig& target_bgm = (!room->custom_bgm.file_path.empty())
+                                    ? room->custom_bgm
+                                    : this->level_data.bgm;
+  this->play_bgm_if_changed(target_bgm);
+
+  consoleClear();
+  this->last_update_tick = 0;
+}
+
 void LevelScene::on_enter(void) {
   this->cleanup_entities();
   this->init_3D_sprites();
+  this->current_bgm_path.clear();
+  this->current_room = nullptr;
 
   // Load level definition from NitroFS (or fall back to default Stage 1-1 data):
   if (!LevelLoader::load_from_file(this->level_file_path, this->level_data)) {
@@ -266,25 +442,29 @@ void LevelScene::on_enter(void) {
   this->menace_spawn_timer = 30;
   this->shoot_cooldown = 0;
   this->last_update_tick = 0;
+  this->room_has_boss = false;
+  this->boss_max_hp = 0;
 
   this->last_safe_x = this->level_data.player.start_x;
   this->last_safe_y = this->level_data.player.start_y;
 
-  this->spawn_platforms();
-  this->spawn_player(this->last_safe_x, this->last_safe_y);
-  this->update_camera();
-  this->update_backgrounds();
+  if (!this->level_data.rooms.empty()) {
+    // Multi-room Metroidvania mode: start in player.start_room_id
+    this->spawn_player(this->last_safe_x, this->last_safe_y);
+    this->load_room(this->level_data.player.start_room_id, this->last_safe_x, this->last_safe_y, false);
+  } else {
+    // Classic single-room mode:
+    this->active_world_width = std::max<s32>(SCREEN_WIDTH, this->level_data.world_width);
+    this->active_world_height = std::max<s32>(SCREEN_HEIGHT, this->level_data.world_height);
+    this->active_ground_y = this->level_data.ground_y;
 
-  consoleClear();
+    this->spawn_platforms();
+    this->spawn_player(this->last_safe_x, this->last_safe_y);
+    this->update_camera();
+    this->update_backgrounds();
 
-  // Start level BGM streaming if configured:
-  AudioStreamer* audio_streamer = Game::get_instance()->get_audio_streamer();
-  if (audio_streamer != nullptr && !this->level_data.bgm.file_path.empty()) {
-    audio_streamer->play(
-      this->level_data.bgm.file_path,
-      this->level_data.bgm.sample_rate,
-      this->level_data.bgm.loop
-    );
+    consoleClear();
+    this->play_bgm_if_changed(this->level_data.bgm);
   }
 }
 
@@ -298,6 +478,8 @@ void LevelScene::on_exit(void) {
 
   this->bg_states.clear();
   this->cleanup_entities();
+  this->current_room = nullptr;
+  this->current_bgm_path.clear();
 
   // Stop gameplay BGM when leaving the level scene:
   AudioStreamer* audio_streamer = Game::get_instance()->get_audio_streamer();
@@ -379,7 +561,6 @@ void LevelScene::update(float delta_time) {
   // If player died from collision / damage:
   if (!this->player.is_alive()) {
     if (this->invincibility_timer > 0) {
-      // Ignore damage while invincible by respawning immediately at last position:
       this->spawn_player(this->last_safe_x, this->last_safe_y);
     } else if (this->player_lives > 1) {
       this->player_lives--;
@@ -391,14 +572,29 @@ void LevelScene::update(float delta_time) {
     }
   }
 
-  // Check if player reached the level's target score to advance to next_scene:
-  if (this->level_data.target_score > 0 &&
-      this->menaces_defeated_count >= this->level_data.target_score) {
+  // Check victory condition:
+  // In a multi-room level with a Boss Room, defeating the Boss clears the level!
+  if (this->current_room != nullptr && this->current_room->is_boss_room && this->room_has_boss) {
+    bool boss_alive = false;
+    for (const auto& enemy : this->active_menaces) {
+      if (enemy.is_alive() && enemy.has_component<EnemyComponent>() &&
+          enemy.get_component<EnemyComponent>().is_boss) {
+        boss_alive = true;
+        break;
+      }
+    }
+    if (!boss_alive) {
+      game->get_scene_manager()->switch_to(this->level_data.next_scene);
+      return;
+    }
+  } else if (this->level_data.rooms.empty() &&
+             this->level_data.target_score > 0 &&
+             this->menaces_defeated_count >= this->level_data.target_score) {
     game->get_scene_manager()->switch_to(this->level_data.next_scene);
     return;
   }
 
-  // Handle player movement, boundary clamping, camera tracking, and shooting:
+  // Handle player movement, room transitions, boundary clamping, camera tracking, and shooting:
   this->update_player_input();
   this->update_camera();
 
@@ -458,8 +654,8 @@ void LevelScene::update_camera(void) {
   s32 target_cam_x = transform.position.x + (this->player_width / 2) - (SCREEN_WIDTH / 2);
   s32 target_cam_y = transform.position.y + (this->player_height / 2) - (SCREEN_HEIGHT / 2);
 
-  s32 max_cam_x = std::max<s32>(0, this->level_data.world_width - SCREEN_WIDTH);
-  s32 max_cam_y = std::max<s32>(0, this->level_data.world_height - SCREEN_HEIGHT);
+  s32 max_cam_x = std::max<s32>(0, this->active_world_width - SCREEN_WIDTH);
+  s32 max_cam_y = std::max<s32>(0, this->active_world_height - SCREEN_HEIGHT);
 
   this->camera_x = std::clamp(target_cam_x, static_cast<s32>(0), max_cam_x);
   this->camera_y = std::clamp(target_cam_y, static_cast<s32>(0), max_cam_y);
@@ -590,9 +786,9 @@ void LevelScene::spawn_player(s16 spawn_x, s16 spawn_y) {
 }
 
 void LevelScene::spawn_scripted_entities(void) {
-  // Spawn props whose trigger_distance has been reached:
-  while (this->next_prop_index < this->level_data.props.size()) {
-    const auto& prop_cfg = this->level_data.props[this->next_prop_index];
+  const auto& props_cfg = this->get_active_props_config();
+  while (this->next_prop_index < props_cfg.size()) {
+    const auto& prop_cfg = props_cfg[this->next_prop_index];
     if (prop_cfg.trigger_distance > this->level_scroll_distance) {
       break;
     }
@@ -600,9 +796,9 @@ void LevelScene::spawn_scripted_entities(void) {
     this->next_prop_index++;
   }
 
-  // Spawn scripted enemies whose trigger_distance has been reached:
-  while (this->next_enemy_index < this->level_data.enemies.size()) {
-    const auto& enemy_cfg = this->level_data.enemies[this->next_enemy_index];
+  const auto& enemies_cfg = this->get_active_enemies_config();
+  while (this->next_enemy_index < enemies_cfg.size()) {
+    const auto& enemy_cfg = enemies_cfg[this->next_enemy_index];
     if (enemy_cfg.trigger_distance > this->level_scroll_distance) {
       break;
     }
@@ -652,8 +848,8 @@ void LevelScene::spawn_prop(const PropSpawnConfig& cfg) {
 
 void LevelScene::update_props(void) {
   Registry* registry = Game::get_instance()->get_registry();
-  s32 max_w = std::max<s32>(SCREEN_WIDTH, this->level_data.world_width);
-  s32 max_h = std::max<s32>(SCREEN_HEIGHT, this->level_data.world_height);
+  s32 max_w = this->active_world_width;
+  s32 max_h = this->active_world_height;
 
   for (auto it = this->active_props.begin(); it != this->active_props.end(); ) {
     Entity prop = *it;
@@ -693,6 +889,49 @@ void LevelScene::update_props(void) {
   }
 }
 
+bool LevelScene::is_over_bottom_exit(s32 player_x) const {
+  return this->is_in_door_span(ExitSide::BOTTOM, player_x, player_x + this->player_width);
+}
+
+bool LevelScene::check_room_transitions(TransformComponent& transform) {
+  if (this->current_room == nullptr) {
+    return false;
+  }
+
+  s32 p_w = static_cast<s32>(this->player_width);
+  s32 p_h = static_cast<s32>(this->player_height);
+  s32 px_min = transform.position.x;
+  s32 px_max = transform.position.x + p_w;
+  s32 py_min = transform.position.y;
+  s32 py_max = transform.position.y + p_h;
+
+  for (const auto& conn : this->current_room->connections) {
+    if (conn.side == ExitSide::LEFT) {
+      if (px_min <= 2 && py_min >= conn.span_min - 4 && py_max <= conn.span_max + 4) {
+        this->load_room(conn.target_room_id, conn.target_x, conn.target_y, false);
+        return true;
+      }
+    } else if (conn.side == ExitSide::RIGHT) {
+      if (px_max >= this->active_world_width - 2 && py_min >= conn.span_min - 4 && py_max <= conn.span_max + 4) {
+        this->load_room(conn.target_room_id, conn.target_x, conn.target_y, false);
+        return true;
+      }
+    } else if (conn.side == ExitSide::TOP) {
+      if (py_min <= 2 && px_min >= conn.span_min - 4 && px_max <= conn.span_max + 4) {
+        this->load_room(conn.target_room_id, conn.target_x, conn.target_y, true);
+        return true;
+      }
+    } else if (conn.side == ExitSide::BOTTOM) {
+      if (py_max >= this->active_world_height - 2 && px_min >= conn.span_min - 4 && px_max <= conn.span_max + 4) {
+        this->load_room(conn.target_room_id, conn.target_x, conn.target_y, true);
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 void LevelScene::update_platformer_physics(TransformComponent& transform) {
   s32 p_w = static_cast<s32>(this->player_width);
   s32 p_h = static_cast<s32>(this->player_height);
@@ -702,8 +941,10 @@ void LevelScene::update_platformer_physics(TransformComponent& transform) {
   bool jump_held = (keys & (KEY_B | KEY_A | KEY_UP)) != 0;
 
   if (this->is_grounded && jump_pressed) {
-    if ((keys & KEY_DOWN) && (transform.position.y + p_h < this->level_data.ground_y)) {
-      // Drop down through one-way elevated platform:
+    if ((keys & KEY_DOWN) &&
+        (transform.position.y + p_h < this->active_ground_y ||
+         this->is_over_bottom_exit(transform.position.x))) {
+      // Drop down through one-way elevated platform or bottom room exit:
       transform.position.y += 4;
       this->is_grounded = false;
       this->player_vy_sub = 64;
@@ -728,15 +969,52 @@ void LevelScene::update_platformer_physics(TransformComponent& transform) {
   s32 dy = this->player_y_sub / 64;
   this->player_y_sub %= 64;
 
+  s32 prev_top = transform.position.y;
   s32 prev_bottom = transform.position.y + p_h;
   transform.position.y += dy;
+  s32 new_top = transform.position.y;
   s32 new_bottom = transform.position.y + p_h;
+
+  const auto& platforms = this->get_active_platforms();
+
+  // Check head bonk against solid ceiling or solid interior walls when moving upward:
+  if (this->player_vy_sub < 0) {
+    if (this->current_room != nullptr &&
+        new_top < ROOM_CEILING_THICKNESS &&
+        !this->is_in_door_span(ExitSide::TOP, transform.position.x, transform.position.x + p_w)) {
+      transform.position.y = ROOM_CEILING_THICKNESS;
+      new_top = ROOM_CEILING_THICKNESS;
+      new_bottom = new_top + p_h;
+      this->player_vy_sub = 0;
+      this->player_y_sub = 0;
+    }
+
+    for (const auto& plat : platforms) {
+      if (!plat.is_solid_wall) {
+        continue;
+      }
+      s32 plat_left = plat.x;
+      s32 plat_right = plat.x + static_cast<s32>(plat.width);
+      s32 plat_bottom = plat.y + static_cast<s32>(plat.height);
+
+      bool horiz_overlap = (transform.position.x + p_w > plat_left + 2) &&
+                           (transform.position.x < plat_right - 2);
+      if (horiz_overlap && prev_top >= plat_bottom - 4 && new_top < plat_bottom) {
+        transform.position.y = plat_bottom;
+        new_top = plat_bottom;
+        new_bottom = new_top + p_h;
+        this->player_vy_sub = 0;
+        this->player_y_sub = 0;
+        break;
+      }
+    }
+  }
 
   bool landed = false;
 
   // Check landing on elevated platforms when falling or standing:
   if (this->player_vy_sub >= 0) {
-    for (const auto& plat : this->level_data.platforms) {
+    for (const auto& plat : platforms) {
       s32 plat_left = plat.x;
       s32 plat_right = plat.x + static_cast<s32>(plat.width);
       s32 plat_top = plat.y;
@@ -755,9 +1033,10 @@ void LevelScene::update_platformer_physics(TransformComponent& transform) {
     }
   }
 
-  // Check landing on solid castle floor (ground_y):
-  if (transform.position.y + p_h >= this->level_data.ground_y) {
-    transform.position.y = this->level_data.ground_y - p_h;
+  // Check landing on solid floor (active_ground_y), unless dropping through a bottom room exit:
+  if (!this->is_over_bottom_exit(transform.position.x) &&
+      transform.position.y + p_h >= this->active_ground_y) {
+    transform.position.y = this->active_ground_y - p_h;
     this->player_vy_sub = 0;
     this->player_y_sub = 0;
     landed = true;
@@ -774,6 +1053,8 @@ void LevelScene::update_player_input(void) {
   ControllerManager* controller_manager = Game::get_instance()->controller_manager;
   auto& transform = this->player.get_component<TransformComponent>();
 
+  s32 p_w = static_cast<s32>(this->player_width);
+  s32 p_h = static_cast<s32>(this->player_height);
   s16 move_dx = 0;
   s16 move_dy = 0;
 
@@ -786,6 +1067,45 @@ void LevelScene::update_player_input(void) {
   if (controller_manager->is_action_activated("Move Right") || (keys & KEY_RIGHT)) {
     transform.position.x += this->player_speed;
     move_dx += 1;
+  }
+
+  // Horizontal collision against interior solid WALLs:
+  const auto& platforms = this->get_active_platforms();
+  for (const auto& plat : platforms) {
+    if (!plat.is_solid_wall) {
+      continue;
+    }
+    s32 plat_left = plat.x;
+    s32 plat_right = plat.x + static_cast<s32>(plat.width);
+    s32 plat_top = plat.y;
+    s32 plat_bottom = plat.y + static_cast<s32>(plat.height);
+
+    bool vert_overlap = (transform.position.y + p_h > plat_top + 2) &&
+                        (transform.position.y < plat_bottom - 2);
+    if (vert_overlap &&
+        transform.position.x + p_w > plat_left &&
+        transform.position.x < plat_right) {
+      if (move_dx > 0) {
+        transform.position.x = plat_left - p_w;
+      } else if (move_dx < 0) {
+        transform.position.x = plat_right;
+      }
+    }
+  }
+
+  // Horizontal collision against the room's enclosing Left and Right Stone Walls
+  // (blocks the player at 16px wall thickness unless aligned with an open DOOR gap):
+  if (this->current_room != nullptr) {
+    if (transform.position.x < ROOM_WALL_THICKNESS &&
+        !this->is_in_door_span(ExitSide::LEFT, transform.position.y, transform.position.y + p_h)) {
+      transform.position.x = ROOM_WALL_THICKNESS;
+    }
+
+    s32 right_wall_inner = this->active_world_width - ROOM_WALL_THICKNESS;
+    if (transform.position.x + p_w > right_wall_inner &&
+        !this->is_in_door_span(ExitSide::RIGHT, transform.position.y, transform.position.y + p_h)) {
+      transform.position.x = right_wall_inner - p_w;
+    }
   }
 
   if (this->level_data.platformer) {
@@ -816,14 +1136,19 @@ void LevelScene::update_player_input(void) {
     }
   }
 
-  // Clamp player position to level world boundaries:
-  s32 limit_w = std::max<s32>(SCREEN_WIDTH, this->level_data.world_width);
-  s32 limit_h = std::max<s32>(SCREEN_HEIGHT, this->level_data.world_height);
+  // Check if the player walked/jumped through an open room doorway connection:
+  if (this->check_room_transitions(transform)) {
+    return;
+  }
+
+  // Clamp player position to active room/world outer boundaries:
+  s32 limit_w = this->active_world_width;
+  s32 limit_h = this->active_world_height;
 
   if (transform.position.x < 0) {
     transform.position.x = 0;
-  } else if (transform.position.x > limit_w - static_cast<s32>(this->player_width)) {
-    transform.position.x = limit_w - static_cast<s32>(this->player_width);
+  } else if (transform.position.x > limit_w - p_w) {
+    transform.position.x = limit_w - p_w;
   }
 
   if (transform.position.y < 0) {
@@ -831,8 +1156,8 @@ void LevelScene::update_player_input(void) {
     if (this->level_data.platformer && this->player_vy_sub < 0) {
       this->player_vy_sub = 0;
     }
-  } else if (transform.position.y > limit_h - static_cast<s32>(this->player_height)) {
-    transform.position.y = limit_h - static_cast<s32>(this->player_height);
+  } else if (transform.position.y > limit_h - p_h) {
+    transform.position.y = limit_h - p_h;
   }
 
   this->last_safe_x = static_cast<s16>(transform.position.x);
@@ -930,6 +1255,12 @@ void LevelScene::update_bullets(void) {
   s32 min_y = this->camera_y - 16;
   s32 max_y = this->camera_y + static_cast<s32>(SCREEN_HEIGHT) + 16;
 
+  if (this->current_room != nullptr) {
+    min_x = std::max<s32>(min_x, ROOM_WALL_THICKNESS);
+    max_x = std::min<s32>(max_x, this->active_world_width - ROOM_WALL_THICKNESS - BULLET_WIDTH);
+    min_y = std::max<s32>(min_y, ROOM_CEILING_THICKNESS);
+  }
+
   for (auto it = this->active_bullets.begin(); it != this->active_bullets.end(); ) {
     Entity bullet = *it;
 
@@ -953,7 +1284,7 @@ void LevelScene::update_bullets(void) {
 
     auto& transform = bullet.get_component<TransformComponent>();
 
-    // Check if bullet traveled outside visible camera bounds:
+    // Check if bullet hit the room's enclosing walls or traveled outside camera bounds:
     if (transform.position.x > max_x || transform.position.x < min_x ||
         transform.position.y > max_y || transform.position.y < min_y) {
 
@@ -979,8 +1310,10 @@ void LevelScene::update_bullets(void) {
 }
 
 void LevelScene::spawn_enemy_from_config(const EnemySpawnConfig& cfg) {
-  if (this->free_menace_slots.empty() ||
-      this->active_menaces.size() >= this->level_data.spawner.max_active) {
+  const auto& spawner = this->get_active_spawner();
+  size_t max_enemies = spawner.enabled ? spawner.max_active : 10;
+
+  if (this->free_menace_slots.empty() || this->active_menaces.size() >= max_enemies) {
     return;
   }
 
@@ -998,6 +1331,12 @@ void LevelScene::spawn_enemy_from_config(const EnemySpawnConfig& cfg) {
   this->free_menace_slots.pop_back();
 
   NF_Create3dSprite(slot, gfx_id, pal_id, cfg.x - this->camera_x, cfg.y - this->camera_y);
+  if (cfg.is_boss) {
+    // Scale boss sprite 1.5x larger (96/64) in 3D hardware:
+    NF_Scale3dSprite(slot, 96, 96);
+    this->room_has_boss = true;
+    this->boss_max_hp = cfg.hp;
+  }
 
   Entity new_enemy = registry->create_entity();
   new_enemy.add_component<TransformComponent>(Vec2f(cfg.x, cfg.y));
@@ -1012,14 +1351,14 @@ void LevelScene::spawn_enemy_from_config(const EnemySpawnConfig& cfg) {
 
   new_enemy.add_component<CircleColliderComponent>(cfg.collider_radius, cfg.width, cfg.height);
   new_enemy.add_component<HealthComponent>(cfg.hp, cfg.hp);
-  new_enemy.add_component<EnemyComponent>(cfg.speed, cfg.homing);
+  new_enemy.add_component<EnemyComponent>(cfg.speed, cfg.homing, cfg.is_boss);
 
   this->active_menaces.push_back(new_enemy);
   NF_Sort3dSprites();
 }
 
 void LevelScene::spawn_random_menace(void) {
-  const auto& spawner = this->level_data.spawner;
+  const auto& spawner = this->get_active_spawner();
   if (!spawner.enabled) {
     return;
   }
@@ -1045,15 +1384,16 @@ void LevelScene::spawn_random_menace(void) {
   cfg.speed = spawner.min_speed + (rand() % speed_range);
   cfg.hp = spawner.hp;
   cfg.homing = true;
+  cfg.is_boss = false;
 
   this->spawn_enemy_from_config(cfg);
 }
 
 void LevelScene::update_menaces(void) {
   Registry* registry = Game::get_instance()->get_registry();
-  const auto& spawner = this->level_data.spawner;
+  const auto& spawner = this->get_active_spawner();
 
-  // Continuous random spawner countdown (if enabled in level file):
+  // Continuous random spawner countdown (if enabled in level/room):
   if (spawner.enabled) {
     if (this->menace_spawn_timer > 0) {
       this->menace_spawn_timer--;
@@ -1076,8 +1416,8 @@ void LevelScene::update_menaces(void) {
     player_center.y = pt.position.y + (this->player_height / 2);
   }
 
-  s32 max_w = std::max<s32>(SCREEN_WIDTH, this->level_data.world_width);
-  s32 max_h = std::max<s32>(SCREEN_HEIGHT, this->level_data.world_height);
+  s32 max_w = this->active_world_width;
+  s32 max_h = this->active_world_height;
 
   for (auto it = this->active_menaces.begin(); it != this->active_menaces.end(); ) {
     Entity menace_entity = *it;
@@ -1089,6 +1429,7 @@ void LevelScene::update_menaces(void) {
         u8 slot = sprite.id;
 
         if (slot < NF_3DSPRITES && NF_3DSPRITE[slot].inuse) {
+          NF_Scale3dSprite(slot, 64, 64);
           NF_Delete3dSprite(slot);
         }
 
@@ -1103,7 +1444,7 @@ void LevelScene::update_menaces(void) {
 
     auto& transform = menace_entity.get_component<TransformComponent>();
 
-    // Check if Menace traveled outside world limits:
+    // Check if Menace traveled outside room/world limits:
     if (transform.position.x < -static_cast<s32>(MENACE_WIDTH) ||
         transform.position.x > max_w + 64 ||
         transform.position.y < -32 ||
@@ -1114,6 +1455,7 @@ void LevelScene::update_menaces(void) {
         u8 slot = sprite.id;
 
         if (slot < NF_3DSPRITES && NF_3DSPRITE[slot].inuse) {
+          NF_Scale3dSprite(slot, 64, 64);
           NF_Delete3dSprite(slot);
         }
 
@@ -1129,9 +1471,9 @@ void LevelScene::update_menaces(void) {
     // Move to the player position at the enemy's individual speed if homing is enabled:
     if (has_player && menace_entity.has_component<RigidBodyComponent>() && menace_entity.has_component<EnemyComponent>()) {
       const auto& enemy = menace_entity.get_component<EnemyComponent>();
-      if (enemy.homing) {
-        auto& rb = menace_entity.get_component<RigidBodyComponent>();
+      auto& rb = menace_entity.get_component<RigidBodyComponent>();
 
+      if (enemy.homing) {
         s32 menace_cx = transform.position.x + (MENACE_WIDTH / 2);
         s32 menace_cy = transform.position.y + (MENACE_HEIGHT / 2);
 
@@ -1144,6 +1486,16 @@ void LevelScene::update_menaces(void) {
         if (dist > 0) {
           rb.velocity.x = (dx * enemy.speed) / static_cast<s32>(dist);
           rb.velocity.y = (dy * enemy.speed) / static_cast<s32>(dist);
+        }
+      } else {
+        // Patrol back and forth horizontally between the room's stone walls:
+        s32 left_bound = (this->current_room != nullptr) ? ROOM_WALL_THICKNESS + 4 : 8;
+        s32 right_bound = (this->current_room != nullptr) ? (max_w - ROOM_WALL_THICKNESS - 4) : (max_w - 8);
+
+        if (transform.position.x <= left_bound && rb.velocity.x < 0) {
+          rb.velocity.x = enemy.speed;
+        } else if (transform.position.x + MENACE_WIDTH >= right_bound && rb.velocity.x > 0) {
+          rb.velocity.x = -enemy.speed;
         }
       }
     }
@@ -1170,44 +1522,78 @@ void LevelScene::update_ui(void) {
   printf("\x1b[1;2H==============================");
   printf("\x1b[2;2H %-28.28s ", this->level_data.name.c_str());
   printf("\x1b[3;2H==============================");
-  printf("\x1b[5;2HControls:");
-  if (this->level_data.platformer) {
-    printf("\x1b[6;4H- Left/Right: Walk         ");
-    printf("\x1b[7;4H- B / A / Up: Jump (Dn+B)  ");
-    printf("\x1b[8;4H- Y         : Attack       ");
-    printf("\x1b[9;4H- START     : Pause (B:Menu)");
+
+  if (this->current_room != nullptr) {
+    printf("\x1b[4;2HRoom[%d]: %-20.20s",
+           this->current_room->id, this->current_room->name.c_str());
+    printf("\x1b[5;2HSize: %ux%u (%ldx%ld px)        ",
+           this->current_room->screens_w, this->current_room->screens_h,
+           static_cast<long>(this->active_world_width),
+           static_cast<long>(this->active_world_height));
+
+    // Show available room exits for backtracking/exploration:
+    bool has_l = false, has_r = false, has_u = false, has_d = false;
+    for (const auto& c : this->current_room->connections) {
+      if (c.side == ExitSide::LEFT) has_l = true;
+      if (c.side == ExitSide::RIGHT) has_r = true;
+      if (c.side == ExitSide::TOP) has_u = true;
+      if (c.side == ExitSide::BOTTOM) has_d = true;
+    }
+    printf("\x1b[6;2HDoors: %s%s%s%s                ",
+           has_l ? "[LEFT] " : "",
+           has_r ? "[RIGHT] " : "",
+           has_u ? "[TOP] " : "",
+           has_d ? "[BOTTOM]" : "");
+
+    printf("\x1b[8;2HControls: D-Pad:Move B/A:Jump ");
+    printf("\x1b[9;2H          Y:Attack START:Pause");
+    printf("\x1b[10;2H------------------------------");
+    printf("\x1b[11;2HHugh Lives : %2d | Ground:%s  ",
+           this->player_lives, this->is_grounded ? "YES" : "AIR");
+    printf("\x1b[12;2HHugh Pos   : (%4ld, %4ld)     ", static_cast<long>(px), static_cast<long>(py));
+    printf("\x1b[13;2HRoom Enemy : %2d | Total:%3lu  ",
+           static_cast<int>(this->active_menaces.size()),
+           this->menaces_defeated_count);
+
+    if (this->current_room->is_boss_room) {
+      int boss_hp = 0;
+      for (const auto& enemy : this->active_menaces) {
+        if (enemy.is_alive() && enemy.has_component<EnemyComponent>() &&
+            enemy.get_component<EnemyComponent>().is_boss &&
+            enemy.has_component<HealthComponent>()) {
+          boss_hp = enemy.get_component<HealthComponent>().health;
+          break;
+        }
+      }
+      printf("\x1b[15;2H*** BOSS: %3d / %3d HP ***    ", boss_hp, this->boss_max_hp);
+    } else {
+      printf("\x1b[15;2H                              ");
+    }
   } else {
+    printf("\x1b[5;2HControls:");
     printf("\x1b[6;4H- D-Pad : Move Player      ");
     printf("\x1b[7;4H- Y     : Shoot            ");
     printf("\x1b[8;4H- START : Pause (B: Title) ");
     printf("\x1b[9;4H- SELECT: Shutdown Console ");
-  }
-  printf("\x1b[11;2H------------------------------");
+    printf("\x1b[11;2H------------------------------");
 
-  if (this->level_data.platformer) {
-    printf("\x1b[12;2HHugh Lives : %2d | Ground:%s  ",
-           this->player_lives, this->is_grounded ? "YES" : "AIR");
-    printf("\x1b[13;2HHugh Pos   : (%4ld, %4ld)     ", static_cast<long>(px), static_cast<long>(py));
-    printf("\x1b[14;2HDefeated   : %2lu / %2lu         ",
-           this->menaces_defeated_count,
-           this->level_data.target_score);
-    printf("\x1b[15;2HPlatforms  : %2d               ", static_cast<int>(this->level_data.platforms.size()));
-  } else if (this->level_data.free_roam) {
-    printf("\x1b[12;2HPlayer Pos : (%4ld, %4ld)     ", static_cast<long>(px), static_cast<long>(py));
-    printf("\x1b[13;2HCamera Pos : (%4ld, %4ld)     ", static_cast<long>(this->camera_x), static_cast<long>(this->camera_y));
-    printf("\x1b[14;2HWorld Limit: %4ld x %4ld      ",
-           static_cast<long>(this->level_data.world_width),
-           static_cast<long>(this->level_data.world_height));
-    printf("\x1b[15;2HWorld Props: %2d               ", static_cast<int>(this->active_props.size()));
-  } else {
-    printf("\x1b[12;2HPlayer Lives   : %2d           ", this->player_lives);
-    printf("\x1b[13;2HActive Enemies : %2d / %2d      ",
-           static_cast<int>(this->active_menaces.size()),
-           static_cast<int>(this->level_data.spawner.max_active));
-    printf("\x1b[14;2HDefeated Goal  : %2lu / %2lu      ",
-           this->menaces_defeated_count,
-           this->level_data.target_score);
-    printf("\x1b[15;2HActive Props   : %2d            ", static_cast<int>(this->active_props.size()));
+    if (this->level_data.free_roam) {
+      printf("\x1b[12;2HPlayer Pos : (%4ld, %4ld)     ", static_cast<long>(px), static_cast<long>(py));
+      printf("\x1b[13;2HCamera Pos : (%4ld, %4ld)     ", static_cast<long>(this->camera_x), static_cast<long>(this->camera_y));
+      printf("\x1b[14;2HWorld Limit: %4ld x %4ld      ",
+             static_cast<long>(this->active_world_width),
+             static_cast<long>(this->active_world_height));
+      printf("\x1b[15;2HWorld Props: %2d               ", static_cast<int>(this->active_props.size()));
+    } else {
+      printf("\x1b[12;2HPlayer Lives   : %2d           ", this->player_lives);
+      printf("\x1b[13;2HActive Enemies : %2d / %2d      ",
+             static_cast<int>(this->active_menaces.size()),
+             static_cast<int>(this->level_data.spawner.max_active));
+      printf("\x1b[14;2HDefeated Goal  : %2lu / %2lu      ",
+             this->menaces_defeated_count,
+             this->level_data.target_score);
+      printf("\x1b[15;2HActive Props   : %2d            ", static_cast<int>(this->active_props.size()));
+    }
   }
 
   if (this->is_paused) {

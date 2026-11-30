@@ -20,6 +20,33 @@ static FILE* open_level_file(const std::string& path, const char* mode) {
   return fopen(slash_path.c_str(), mode);
 }
 
+static ExitSide parse_exit_side(const char* side_str) {
+  if (strcmp(side_str, "LEFT") == 0) {
+    return ExitSide::LEFT;
+  }
+  if (strcmp(side_str, "TOP") == 0) {
+    return ExitSide::TOP;
+  }
+  if (strcmp(side_str, "BOTTOM") == 0) {
+    return ExitSide::BOTTOM;
+  }
+  return ExitSide::RIGHT;
+}
+
+static const char* exit_side_to_str(ExitSide side) {
+  switch (side) {
+    case ExitSide::LEFT:
+      return "LEFT";
+    case ExitSide::RIGHT:
+      return "RIGHT";
+    case ExitSide::TOP:
+      return "TOP";
+    case ExitSide::BOTTOM:
+      return "BOTTOM";
+  }
+  return "RIGHT";
+}
+
 bool LevelLoader::load_from_file(const std::string& file_path, LevelData& out_data) {
   FILE* file = open_level_file(file_path, "r");
   if (file == nullptr) {
@@ -28,6 +55,8 @@ bool LevelLoader::load_from_file(const std::string& file_path, LevelData& out_da
 
   out_data = LevelData();
   out_data.spawner.enabled = false;
+
+  RoomData* current_room = nullptr;
 
   char line[256];
   while (fgets(line, sizeof(line), file) != nullptr) {
@@ -154,12 +183,12 @@ bool LevelLoader::load_from_file(const std::string& file_path, LevelData& out_da
     }
 
     else if (strcmp(cmd, "PLAYER") == 0) {
-      // PLAYER <sprite_id> <start_x> <start_y> <speed> <lives> [width] [height] [num_frames] [collider_radius]
+      // PLAYER <sprite_id> <start_x> <start_y> <speed> <lives> [width] [height] [num_frames] [collider_radius] [start_room_id]
       char id_buf[64] = {};
-      int x = 20, y = 64, speed = 2, lives = 1;
+      int x = 20, y = 64, speed = 2, lives = 1, start_room = 0;
       unsigned int w = 64, h = 64, frames = 2, radius = 16;
-      int matched = sscanf(ptr, "%*s %63s %d %d %d %d %u %u %u %u",
-                           id_buf, &x, &y, &speed, &lives, &w, &h, &frames, &radius);
+      int matched = sscanf(ptr, "%*s %63s %d %d %d %d %u %u %u %u %d",
+                           id_buf, &x, &y, &speed, &lives, &w, &h, &frames, &radius, &start_room);
       if (matched >= 3) {
         out_data.player.sprite_id = id_buf;
         out_data.player.start_x = static_cast<s16>(x);
@@ -176,11 +205,79 @@ bool LevelLoader::load_from_file(const std::string& file_path, LevelData& out_da
         if (matched >= 9) {
           out_data.player.collider_radius = static_cast<u16>(radius);
         }
+        if (matched >= 10) {
+          out_data.player.start_room_id = start_room;
+        }
       }
     }
 
-    else if (strcmp(cmd, "PLATFORM") == 0) {
-      // PLATFORM <sprite_id> <x> <y> <width> <height>
+    else if (strcmp(cmd, "ROOM") == 0) {
+      // ROOM <id> <screens_w> <screens_h> <ground_y> [name...]
+      int id = 0, ground = 176, chars_read = 0;
+      unsigned int sw = 1, sh = 1;
+      if (sscanf(ptr, "%*s %d %u %u %d %n", &id, &sw, &sh, &ground, &chars_read) >= 4) {
+        RoomData room;
+        room.id = id;
+        room.screens_w = static_cast<u8>(std::max(1u, sw));
+        room.screens_h = static_cast<u8>(std::max(1u, sh));
+        room.ground_y = ground;
+        room.spawner.enabled = false;
+
+        const char* rname = ptr + chars_read;
+        while (*rname == ' ' || *rname == '\t') {
+          rname++;
+        }
+        if (*rname != '\0') {
+          room.name = rname;
+        } else {
+          char default_name[32];
+          snprintf(default_name, sizeof(default_name), "ROOM %d", id);
+          room.name = default_name;
+        }
+
+        out_data.rooms.push_back(room);
+        current_room = &out_data.rooms.back();
+      }
+    }
+
+    else if (strcmp(cmd, "ROOM_BOSS") == 0) {
+      int is_boss = 1;
+      if (sscanf(ptr, "%*s %d", &is_boss) >= 1 && current_room != nullptr) {
+        current_room->is_boss_room = (is_boss != 0);
+      }
+    }
+
+    else if (strcmp(cmd, "ROOM_BGM") == 0) {
+      char path_buf[128] = {};
+      unsigned int rate = 22050;
+      int loop_int = 1;
+      if (sscanf(ptr, "%*s %127s %u %d", path_buf, &rate, &loop_int) >= 1 && current_room != nullptr) {
+        current_room->custom_bgm.file_path = path_buf;
+        current_room->custom_bgm.sample_rate = rate;
+        current_room->custom_bgm.loop = (loop_int != 0);
+      }
+    }
+
+    else if (strcmp(cmd, "DOOR") == 0) {
+      // DOOR <LEFT|RIGHT|TOP|BOTTOM> <span_min> <span_max> <target_room_id> <target_x> <target_y>
+      char side_buf[16] = {};
+      int smin = 0, smax = 192, target_id = 0, tx = 16, ty = 144;
+      if (sscanf(ptr, "%*s %15s %d %d %d %d %d",
+                 side_buf, &smin, &smax, &target_id, &tx, &ty) >= 6 &&
+          current_room != nullptr) {
+        RoomConnection conn;
+        conn.side = parse_exit_side(side_buf);
+        conn.span_min = static_cast<s16>(smin);
+        conn.span_max = static_cast<s16>(smax);
+        conn.target_room_id = target_id;
+        conn.target_x = static_cast<s16>(tx);
+        conn.target_y = static_cast<s16>(ty);
+        current_room->connections.push_back(conn);
+      }
+    }
+
+    else if (strcmp(cmd, "PLATFORM") == 0 || strcmp(cmd, "WALL") == 0) {
+      // PLATFORM/WALL <sprite_id> <x> <y> <width> <height>
       char id_buf[64] = {};
       int x = 0, y = 0;
       unsigned int w = 32, h = 16;
@@ -191,7 +288,12 @@ bool LevelLoader::load_from_file(const std::string& file_path, LevelData& out_da
         plat.y = static_cast<s16>(y);
         plat.width = static_cast<u16>(w);
         plat.height = static_cast<u16>(h);
-        out_data.platforms.push_back(plat);
+        plat.is_solid_wall = (strcmp(cmd, "WALL") == 0);
+        if (current_room != nullptr) {
+          current_room->platforms.push_back(plat);
+        } else {
+          out_data.platforms.push_back(plat);
+        }
       }
     }
 
@@ -213,12 +315,16 @@ bool LevelLoader::load_from_file(const std::string& file_path, LevelData& out_da
         prop.velocity_x = vx;
         prop.velocity_y = vy;
         prop.hp = hp;
-        out_data.props.push_back(prop);
+        if (current_room != nullptr) {
+          current_room->props.push_back(prop);
+        } else {
+          out_data.props.push_back(prop);
+        }
       }
     }
 
-    else if (strcmp(cmd, "ENEMY") == 0) {
-      // ENEMY <trigger_dist> <sprite_id> <x> <y> <w> <h> <frames> <anim_speed> <radius> <speed> <hp> <homing>
+    else if (strcmp(cmd, "ENEMY") == 0 || strcmp(cmd, "BOSS") == 0) {
+      // ENEMY/BOSS <trigger_dist> <sprite_id> <x> <y> <w> <h> <frames> <anim_speed> <radius> <speed> <hp> <homing>
       int trigger = 0, x = 256, y = 80, speed = 50, hp = 40, homing = 1;
       unsigned int w = 32, h = 32, frames = 4, anim_spd = 30, radius = 16;
       char id_buf[64] = {};
@@ -237,7 +343,12 @@ bool LevelLoader::load_from_file(const std::string& file_path, LevelData& out_da
         enemy.speed = speed;
         enemy.hp = hp;
         enemy.homing = (homing != 0);
-        out_data.enemies.push_back(enemy);
+        enemy.is_boss = (strcmp(cmd, "BOSS") == 0);
+        if (current_room != nullptr) {
+          current_room->enemies.push_back(enemy);
+        } else {
+          out_data.enemies.push_back(enemy);
+        }
       }
     }
 
@@ -248,30 +359,45 @@ bool LevelLoader::load_from_file(const std::string& file_path, LevelData& out_da
       int min_spd = 35, max_spd = 75, hp = 40;
       if (sscanf(ptr, "%*s %63s %u %u %u %d %d %d",
                  id_buf, &min_int, &max_int, &max_act, &min_spd, &max_spd, &hp) >= 7) {
-        out_data.spawner.enabled = true;
-        out_data.spawner.sprite_id = id_buf;
-        out_data.spawner.min_interval = static_cast<u16>(min_int);
-        out_data.spawner.max_interval = static_cast<u16>(max_int);
-        out_data.spawner.max_active = static_cast<u8>(max_act);
-        out_data.spawner.min_speed = min_spd;
-        out_data.spawner.max_speed = max_spd;
-        out_data.spawner.hp = hp;
+        RandomSpawnerConfig spawner;
+        spawner.enabled = true;
+        spawner.sprite_id = id_buf;
+        spawner.min_interval = static_cast<u16>(min_int);
+        spawner.max_interval = static_cast<u16>(max_int);
+        spawner.max_active = static_cast<u8>(max_act);
+        spawner.min_speed = min_spd;
+        spawner.max_speed = max_spd;
+        spawner.hp = hp;
+        if (current_room != nullptr) {
+          current_room->spawner = spawner;
+        } else {
+          out_data.spawner = spawner;
+        }
       }
     }
   }
 
   fclose(file);
 
-  // Ensure props and enemies are sorted by trigger_distance ascending:
-  std::sort(out_data.props.begin(), out_data.props.end(),
-            [](const PropSpawnConfig& a, const PropSpawnConfig& b) {
-              return a.trigger_distance < b.trigger_distance;
-            });
+  auto sort_props = [](std::vector<PropSpawnConfig>& vec) {
+    std::sort(vec.begin(), vec.end(),
+              [](const PropSpawnConfig& a, const PropSpawnConfig& b) {
+                return a.trigger_distance < b.trigger_distance;
+              });
+  };
+  auto sort_enemies = [](std::vector<EnemySpawnConfig>& vec) {
+    std::sort(vec.begin(), vec.end(),
+              [](const EnemySpawnConfig& a, const EnemySpawnConfig& b) {
+                return a.trigger_distance < b.trigger_distance;
+              });
+  };
 
-  std::sort(out_data.enemies.begin(), out_data.enemies.end(),
-            [](const EnemySpawnConfig& a, const EnemySpawnConfig& b) {
-              return a.trigger_distance < b.trigger_distance;
-            });
+  sort_props(out_data.props);
+  sort_enemies(out_data.enemies);
+  for (auto& room : out_data.rooms) {
+    sort_props(room.props);
+    sort_enemies(room.enemies);
+  }
 
   return true;
 }
@@ -326,48 +452,53 @@ bool LevelLoader::save_to_file(const std::string& file_path, const LevelData& da
   }
   fprintf(file, "\n");
 
-  fprintf(file, "# Player: PLAYER <sprite_id> <start_x> <start_y> <speed> <lives> <w> <h> <frames> <radius>\n");
-  fprintf(file, "PLAYER %s %d %d %d %d %u %u %u %u\n\n",
+  fprintf(file, "# Player: PLAYER <sprite_id> <start_x> <start_y> <speed> <lives> <w> <h> <frames> <radius> <start_room>\n");
+  fprintf(file, "PLAYER %s %d %d %d %d %u %u %u %u %d\n\n",
           data.player.sprite_id.c_str(),
           data.player.start_x, data.player.start_y,
           data.player.speed, data.player.lives,
           data.player.width, data.player.height,
-          data.player.num_frames, data.player.collider_radius);
+          data.player.num_frames, data.player.collider_radius,
+          data.player.start_room_id);
 
-  if (data.spawner.enabled) {
-    fprintf(file, "# Continuous Spawner: SPAWNER <id> <min_int> <max_int> <max_act> <min_spd> <max_spd> <hp>\n");
-    fprintf(file, "SPAWNER %s %u %u %u %ld %ld %d\n\n",
-            data.spawner.sprite_id.c_str(),
-            data.spawner.min_interval, data.spawner.max_interval, data.spawner.max_active,
-            static_cast<long>(data.spawner.min_speed), static_cast<long>(data.spawner.max_speed),
-            data.spawner.hp);
-  }
-
-  if (!data.platforms.empty()) {
-    fprintf(file, "# Solid Platforms: PLATFORM <sprite_id> <x> <y> <w> <h>\n");
-    for (const auto& plat : data.platforms) {
+  for (const auto& room : data.rooms) {
+    fprintf(file, "ROOM %d %u %u %ld %s\n",
+            room.id, room.screens_w, room.screens_h,
+            static_cast<long>(room.ground_y), room.name.c_str());
+    if (room.is_boss_room) {
+      fprintf(file, "ROOM_BOSS 1\n");
+    }
+    if (!room.custom_bgm.file_path.empty()) {
+      fprintf(file, "ROOM_BGM %s %lu %d\n",
+              room.custom_bgm.file_path.c_str(),
+              static_cast<unsigned long>(room.custom_bgm.sample_rate),
+              room.custom_bgm.loop ? 1 : 0);
+    }
+    for (const auto& conn : room.connections) {
+      fprintf(file, "DOOR %s %d %d %d %d %d\n",
+              exit_side_to_str(conn.side),
+              conn.span_min, conn.span_max,
+              conn.target_room_id, conn.target_x, conn.target_y);
+    }
+    for (const auto& plat : room.platforms) {
       fprintf(file, "PLATFORM %s %d %d %u %u\n",
               plat.sprite_id.c_str(), plat.x, plat.y, plat.width, plat.height);
     }
+    for (const auto& prop : room.props) {
+      fprintf(file, "PROP %ld %s %d %d %u %u %u %ld %ld %d\n",
+              static_cast<long>(prop.trigger_distance), prop.sprite_id.c_str(),
+              prop.x, prop.y, prop.width, prop.height, prop.collider_radius,
+              static_cast<long>(prop.velocity_x), static_cast<long>(prop.velocity_y), prop.hp);
+    }
+    for (const auto& enemy : room.enemies) {
+      fprintf(file, "%s %ld %s %d %d %u %u %u %u %u %ld %d %d\n",
+              enemy.is_boss ? "BOSS" : "ENEMY",
+              static_cast<long>(enemy.trigger_distance), enemy.sprite_id.c_str(),
+              enemy.x, enemy.y, enemy.width, enemy.height,
+              enemy.num_frames, enemy.anim_speed, enemy.collider_radius,
+              static_cast<long>(enemy.speed), enemy.hp, enemy.homing ? 1 : 0);
+    }
     fprintf(file, "\n");
-  }
-
-  fprintf(file, "# Furniture / Props: PROP <trigger_dist> <id> <x> <y> <w> <h> <radius> <vx> <vy> <hp>\n");
-  for (const auto& prop : data.props) {
-    fprintf(file, "PROP %ld %s %d %d %u %u %u %ld %ld %d\n",
-            static_cast<long>(prop.trigger_distance), prop.sprite_id.c_str(),
-            prop.x, prop.y, prop.width, prop.height, prop.collider_radius,
-            static_cast<long>(prop.velocity_x), static_cast<long>(prop.velocity_y), prop.hp);
-  }
-  fprintf(file, "\n");
-
-  fprintf(file, "# Scripted Enemies: ENEMY <trigger_dist> <id> <x> <y> <w> <h> <frames> <anim_spd> <radius> <spd> <hp> <homing>\n");
-  for (const auto& enemy : data.enemies) {
-    fprintf(file, "ENEMY %ld %s %d %d %u %u %u %u %u %ld %d %d\n",
-            static_cast<long>(enemy.trigger_distance), enemy.sprite_id.c_str(),
-            enemy.x, enemy.y, enemy.width, enemy.height,
-            enemy.num_frames, enemy.anim_speed, enemy.collider_radius,
-            static_cast<long>(enemy.speed), enemy.hp, enemy.homing ? 1 : 0);
   }
 
   fclose(file);

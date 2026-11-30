@@ -14,8 +14,10 @@ ARM_NONE_EABI_PATH	?= $(WONDERFUL_TOOLCHAIN)/toolchain/gcc-arm-none-eabi/bin/
 
 NAME		:= $(shell basename $(CURDIR))
 GAME_TITLE	:= $(shell basename $(CURDIR)).nds
-GAME_SUBTITLE	:= NightFox’s lib example
-GAME_AUTHOR	:= github.com/knightfox75/nds_nflib
+# NAME		:= Castlevania - Shadow Moon
+# GAME_TITLE	:= $(NAME).nds
+GAME_SUBTITLE	:= CI-0162 Project #2
+GAME_AUTHOR	:= Sasha Grey
 GAME_ICON	:= $(BLOCKSDS)/sys/icon.bmp
 
 # Source code paths

@@ -43,6 +43,7 @@ struct PlayerConfig {
   u16 height = 64;
   u8 num_frames = 2;
   u16 collider_radius = 16;
+  int start_room_id = 0;
 };
 
 struct PropSpawnConfig {
@@ -64,6 +65,7 @@ struct PlatformConfig {
   s16 y = 0;
   u16 width = 32;
   u16 height = 16;
+  bool is_solid_wall = false;
 };
 
 struct EnemySpawnConfig {
@@ -79,10 +81,11 @@ struct EnemySpawnConfig {
   s32 speed = 50;
   int hp = 40;
   bool homing = true;
+  bool is_boss = false;
 };
 
 struct RandomSpawnerConfig {
-  bool enabled = true;
+  bool enabled = false;
   std::string sprite_id = "Menace";
   u16 min_interval = 45;
   u16 max_interval = 90;
@@ -90,6 +93,43 @@ struct RandomSpawnerConfig {
   s32 min_speed = 35;
   s32 max_speed = 75;
   int hp = 40;
+};
+
+enum class ExitSide {
+  LEFT,
+  RIGHT,
+  TOP,
+  BOTTOM
+};
+
+struct RoomConnection {
+  ExitSide side = ExitSide::RIGHT;
+  s16 span_min = 0;
+  s16 span_max = 192;
+  int target_room_id = 0;
+  s16 target_x = 16;
+  s16 target_y = 144;
+};
+
+struct RoomData {
+  int id = 0;
+  std::string name = "ROOM 0";
+  u8 screens_w = 1;  // n1 * 256 px
+  u8 screens_h = 1;  // n2 * 192 px
+  s32 ground_y = 176;
+  bool is_boss_room = false;
+
+  // Optional custom BGM for this room (e.g. Boss Room music); empty = use level default BGM:
+  BgmConfig custom_bgm;
+
+  RandomSpawnerConfig spawner;
+  std::vector<PlatformConfig> platforms;
+  std::vector<PropSpawnConfig> props;
+  std::vector<EnemySpawnConfig> enemies;
+  std::vector<RoomConnection> connections;
+
+  s32 get_width(void) const { return static_cast<s32>(screens_w) * 256; }
+  s32 get_height(void) const { return static_cast<s32>(screens_h) * 192; }
 };
 
 struct LevelData {
@@ -118,6 +158,9 @@ struct LevelData {
   std::vector<PropSpawnConfig> props;
   std::vector<PlatformConfig> platforms;
   std::vector<EnemySpawnConfig> enemies;
+
+  // Metroidvania connected rooms (empty for classic single-room levels):
+  std::vector<RoomData> rooms;
 };
 
 #endif  // LEVELDATA_H
