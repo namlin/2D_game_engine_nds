@@ -9,6 +9,13 @@ LevelScene::LevelScene(const std::string& level_file_path)
   this->init_3D_sprites();
 }
 
+const std::vector<BgLayerConfig>& LevelScene::get_active_backgrounds(void) const {
+  if (this->current_room != nullptr && !this->current_room->backgrounds.empty()) {
+    return this->current_room->backgrounds;
+  }
+  return this->level_data.backgrounds;
+}
+
 const std::vector<PlatformConfig>& LevelScene::get_active_platforms(void) const {
   return (this->current_room != nullptr) ? this->current_room->platforms : this->level_data.platforms;
 }
@@ -112,8 +119,15 @@ void LevelScene::setup_level_assets_and_bgs(void) {
     );
   }
 
-  // Delete any previously created tiled backgrounds on Screen 0 layers 1..3:
+  this->setup_room_backgrounds();
+}
+
+void LevelScene::setup_room_backgrounds(void) {
+  AssetManager* asset_manager = Game::get_instance()->get_asset_manager();
+
+  // Delete and hide any previously created tiled backgrounds on Screen 0 layers 1..3:
   for (u8 layer = 1; layer <= 3; layer++) {
+    NF_HideBg(0, layer);
     if (NF_TILEDBG_LAYERS[0][layer].created) {
       NF_DeleteTiledBg(0, layer);
     }
@@ -121,8 +135,9 @@ void LevelScene::setup_level_assets_and_bgs(void) {
 
   this->bg_states.clear();
 
-  // Load and create each background layer configured for this level:
-  for (const auto& bg : this->level_data.backgrounds) {
+  // Load and create each background layer (BG1, BG2, BG3) configured for the active room/level:
+  const auto& active_bgs = this->get_active_backgrounds();
+  for (const auto& bg : active_bgs) {
     asset_manager->load_tiled_bg(bg.bg_id, bg.file_path, bg.width, bg.height);
     NF_CreateTiledBg(0, bg.layer, bg.bg_id.c_str());
 
@@ -360,6 +375,9 @@ void LevelScene::load_room(int room_id, s16 spawn_x, s16 spawn_y, bool preserve_
   this->active_world_width = room->get_width();
   this->active_world_height = room->get_height();
   this->active_ground_y = room->ground_y;
+
+  // Set up this room's specific BG1, BG2, and BG3 background layers:
+  this->setup_room_backgrounds();
 
   this->level_scroll_distance = 0;
   this->next_prop_index = 0;

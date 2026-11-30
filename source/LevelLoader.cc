@@ -157,7 +157,11 @@ bool LevelLoader::load_from_file(const std::string& file_path, LevelData& out_da
         bg.scroll_speed_x = scroll_speed_x;
         bg.stream_total_width = (matched >= 8) ? stream_w : 0;
         bg.scroll_speed_y = (matched >= 9) ? scroll_speed_y : 0;
-        out_data.backgrounds.push_back(bg);
+        if (current_room != nullptr) {
+          current_room->backgrounds.push_back(bg);
+        } else {
+          out_data.backgrounds.push_back(bg);
+        }
       }
     }
 
@@ -473,6 +477,14 @@ bool LevelLoader::save_to_file(const std::string& file_path, const LevelData& da
               room.custom_bgm.file_path.c_str(),
               static_cast<unsigned long>(room.custom_bgm.sample_rate),
               room.custom_bgm.loop ? 1 : 0);
+    }
+    for (const auto& bg : room.backgrounds) {
+      fprintf(file, "BG %u %s %s %u %u %u %ld %ld %ld\n",
+              bg.layer, bg.bg_id.c_str(), bg.file_path.c_str(),
+              bg.width, bg.height, bg.priority,
+              static_cast<long>(bg.scroll_speed_x),
+              static_cast<long>(bg.stream_total_width),
+              static_cast<long>(bg.scroll_speed_y));
     }
     for (const auto& conn : room.connections) {
       fprintf(file, "DOOR %s %d %d %d %d %d\n",

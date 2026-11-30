@@ -122,6 +122,9 @@ struct RoomData {
   // Optional custom BGM for this room (e.g. Boss Room music); empty = use level default BGM:
   BgmConfig custom_bgm;
 
+  // Room-specific BG1, BG2, BG3 layers (falls back to LevelData::backgrounds if empty):
+  std::vector<BgLayerConfig> backgrounds;
+
   RandomSpawnerConfig spawner;
   std::vector<PlatformConfig> platforms;
   std::vector<PropSpawnConfig> props;

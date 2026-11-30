@@ -86,6 +86,7 @@ class LevelScene : public Scene {
 
   u32 last_update_tick = 0;
 
+  const std::vector<BgLayerConfig>& get_active_backgrounds(void) const;
   const std::vector<PlatformConfig>& get_active_platforms(void) const;
   const std::vector<PropSpawnConfig>& get_active_props_config(void) const;
   const std::vector<EnemySpawnConfig>& get_active_enemies_config(void) const;
@@ -94,6 +95,7 @@ class LevelScene : public Scene {
   void setup_default_level_data(void);
   void init_3D_sprites(void);
   void setup_level_assets_and_bgs(void);
+  void setup_room_backgrounds(void);
   void play_bgm_if_changed(const BgmConfig& bgm);
   const RoomData* find_room(int room_id) const;
   void load_room(int room_id, s16 spawn_x, s16 spawn_y, bool preserve_vy = false);
