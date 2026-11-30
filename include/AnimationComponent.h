@@ -12,15 +12,17 @@ struct AnimationComponent {
   u16 frame_speed_rate = 0;
   u32 start_time = 0;
   bool is_loop = false;
+  u16 first_frame = 0;
 
   AnimationComponent(u16 total_frames = 1, u16 frame_speed_rate = 1,
-                     bool is_loop = true) {
+                     bool is_loop = true, u16 first_frame = 0) {
     this->total_frames = total_frames;
-    this->current_frame = 0;
+    this->first_frame = first_frame;
+    this->current_frame = first_frame;
     this->frame_speed_rate = frame_speed_rate;
     this->is_loop = is_loop;
     this->start_time = global_frame_counter;
   }
 };
 
-#endif // ANIMATIONCOMPONENT_H
+#endif  // ANIMATIONCOMPONENT_H

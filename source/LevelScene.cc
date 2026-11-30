@@ -776,8 +776,11 @@ void LevelScene::spawn_player(s16 spawn_x, s16 spawn_y) {
   }
 
   this->player = registry->create_entity();
-  if (this->level_data.player.num_frames > 1) {
-    this->player.add_component<AnimationComponent>(this->level_data.player.num_frames, 8, true);
+  if (this->level_data.platformer && this->level_data.player.num_frames >= 4) {
+    // Platformer character with Frame 0 = Idle and Frames 1..(N-1) = Walking loop (14 frames per step):
+    this->player.add_component<AnimationComponent>(1, 14, true, 0);
+  } else if (this->level_data.player.num_frames > 1) {
+    this->player.add_component<AnimationComponent>(this->level_data.player.num_frames, 8, true, 0);
   }
   this->player.add_component<TransformComponent>(Vec2f(spawn_x, spawn_y));
   this->player.add_component<SpriteComponent>(
@@ -976,12 +979,12 @@ void LevelScene::update_platformer_physics(TransformComponent& transform) {
   }
 
   // Variable jump height when releasing jump button mid-ascent:
-  if (!jump_held && this->player_vy_sub < -96) {
-    this->player_vy_sub = -96;
+  if (!jump_held && this->player_vy_sub < -64) {
+    this->player_vy_sub = -64;
   }
 
-  // Apply gravity acceleration (terminal velocity = 256 subpx/frame = 4 px/frame):
-  this->player_vy_sub = std::min<s32>(this->player_vy_sub + this->level_data.gravity, 256);
+  // Apply gravity acceleration (terminal velocity = 160 subpx/frame = 2.5 px/frame):
+  this->player_vy_sub = std::min<s32>(this->player_vy_sub + this->level_data.gravity, 160);
   this->player_y_sub += this->player_vy_sub;
 
   s32 dy = this->player_y_sub / 64;
@@ -1132,6 +1135,26 @@ void LevelScene::update_player_input(void) {
       this->player_dir_y = 0;
       if (NF_3DSPRITE[0].inuse) {
         NF_Rotate3dSprite(0, 0, (this->player_dir_x < 0) ? 256 : 0, 0);
+      }
+    }
+
+    // Switch between Idle (frame 0) and Walking loop (frames 1..3):
+    if (this->player.has_component<AnimationComponent>() &&
+        this->level_data.player.num_frames >= 4) {
+      auto& anim = this->player.get_component<AnimationComponent>();
+      if (move_dx != 0) {
+        if (anim.first_frame != 1) {
+          anim.first_frame = 1;
+          anim.total_frames = this->level_data.player.num_frames - 1;
+          anim.current_frame = 1;
+          anim.start_time = global_frame_counter;
+        }
+      } else {
+        if (anim.first_frame != 0) {
+          anim.first_frame = 0;
+          anim.total_frames = 1;
+          anim.current_frame = 0;
+        }
       }
     }
 

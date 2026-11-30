@@ -148,8 +148,8 @@ struct LevelData {
 
   // Platformer & gravity mode (e.g. Castlevania level):
   bool platformer = false;
-  s32 gravity = 12;          // Vertical acceleration in 1/64 px per frame^2
-  s32 jump_velocity = -270;  // Jump impulse in 1/64 px per frame
+  s32 gravity = 6;           // Vertical acceleration in 1/64 px per frame^2
+  s32 jump_velocity = -196;  // Jump impulse in 1/64 px per frame
   s32 ground_y = 176;        // Solid floor Y coordinate in world space
 
   BgmConfig bgm;

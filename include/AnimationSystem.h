@@ -34,8 +34,7 @@ class AnimationSystem : public System {
       auto& animation = entity.get_component<AnimationComponent>();
       auto& sprite = entity.get_component<SpriteComponent>();
 
-      // Ensure frame_speed_rate is non-zero to avoid division by zero:
-      if (animation.total_frames <= 1 || animation.frame_speed_rate == 0) {
+      if (animation.total_frames == 0 || animation.frame_speed_rate == 0) {
         continue;
       }
 
@@ -46,31 +45,40 @@ class AnimationSystem : public System {
       // 3D sprites use NF_Set3dSpriteFrame, 2D sprites use NF_SpriteFrame.
       if (sprite.is_3D) {
         if (sprite.id < NF_3DSPRITES && NF_3DSPRITE[sprite.id].inuse) {
-          u16 hw_total_frames = NF_3DSPRITE[sprite.id].lastframe + 1;
-          u16 effective_frames = std::min(animation.total_frames, hw_total_frames);
+          u16 hw_max_frame = NF_3DSPRITE[sprite.id].lastframe;
+          u16 hw_total_frames = hw_max_frame + 1;
 
-          if (effective_frames <= 1) {
+          if (hw_total_frames <= 1 || animation.first_frame > hw_max_frame) {
             continue;
           }
 
-          if (animation.is_loop) {
-            animation.current_frame = elapsed_frames % effective_frames;
+          u16 avail_frames = hw_total_frames - animation.first_frame;
+          u16 effective_frames = std::min(animation.total_frames, avail_frames);
+
+          if (effective_frames <= 1) {
+            animation.current_frame = animation.first_frame;
+          } else if (animation.is_loop) {
+            animation.current_frame = animation.first_frame + (elapsed_frames % effective_frames);
           } else {
-            animation.current_frame = (elapsed_frames >= effective_frames)
-                                          ? (effective_frames - 1)
-                                          : elapsed_frames;
+            u16 offset = (elapsed_frames >= effective_frames)
+                             ? (effective_frames - 1)
+                             : static_cast<u16>(elapsed_frames);
+            animation.current_frame = animation.first_frame + offset;
           }
 
           NF_Set3dSpriteFrame(sprite.id, animation.current_frame);
         }
       } else {
         if (sprite.screen < 2 && sprite.id < 128 && NF_SPRITEOAM[sprite.screen][sprite.id].created) {
-          if (animation.is_loop) {
-            animation.current_frame = elapsed_frames % animation.total_frames;
+          if (animation.total_frames <= 1) {
+            animation.current_frame = animation.first_frame;
+          } else if (animation.is_loop) {
+            animation.current_frame = animation.first_frame + (elapsed_frames % animation.total_frames);
           } else {
-            animation.current_frame = (elapsed_frames >= animation.total_frames)
-                                          ? (animation.total_frames - 1)
-                                          : elapsed_frames;
+            u16 offset = (elapsed_frames >= animation.total_frames)
+                             ? (animation.total_frames - 1)
+                             : static_cast<u16>(elapsed_frames);
+            animation.current_frame = animation.first_frame + offset;
           }
 
           NF_SpriteFrame(sprite.screen, sprite.id, animation.current_frame);
