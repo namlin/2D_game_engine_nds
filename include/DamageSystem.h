@@ -3,6 +3,7 @@
 
 #include "CircleColliderComponent.h"
 #include "CollisionEvent.h"
+#include "Constants.h"
 #include "EnemyComponent.h"
 #include "EventManager.h"
 #include "HealthComponent.h"
@@ -23,6 +24,10 @@ class DamageSystem : public System {
   void on_collision(CollisionEvent& e) {
     Entity a = e.a;
     Entity b = e.b;
+
+    if (!a.is_alive() || !b.is_alive()) {
+      return;
+    }
 
     // Check if 'a' is a projectile:
     if (a.has_component<ProjectileComponent>()) {
@@ -45,12 +50,23 @@ class DamageSystem : public System {
     }
 
     // Player vs Enemy or Prop:
-    if (!a.has_component<PropComponent>() || a.has_component<HealthComponent>()) {
-      a.delete_entity();
-    }
+    Entity player = a_is_enemy_or_prop ? b : a;
+    if (player.has_component<HealthComponent>()) {
+      auto& health = player.get_component<HealthComponent>();
 
-    if (!b.has_component<PropComponent>() || b.has_component<HealthComponent>()) {
-      b.delete_entity();
+      // If player is within post-hit invincibility frames, ignore collision:
+      if (health.last_damage_frame > 0 &&
+          (global_frame_counter - health.last_damage_frame < health.invincibility_frames)) {
+        return;
+      }
+
+      health.last_damage_frame = global_frame_counter;
+      health.health -= 1;
+
+      if (health.health <= 0) {
+        health.health = 0;
+        player.delete_entity();
+      }
     }
   }
 

@@ -79,6 +79,28 @@ void AssetManager::load_3d_sprite(const std::string& sprite_id, const std::strin
     return;
   }
 
+  // If another sprite was previously loaded into this gfx_slot or pal_slot, free it first:
+  for (auto it = this->sprite_gfx_ids.begin(); it != this->sprite_gfx_ids.end(); ) {
+    if (it->second == gfx_slot) {
+      if (NF_TEX256VRAM[gfx_slot].inuse) {
+        NF_Free3dSpriteGfx(gfx_slot);
+      }
+      NF_UnloadSpriteGfx(gfx_slot);
+      it = this->sprite_gfx_ids.erase(it);
+    } else {
+      ++it;
+    }
+  }
+
+  for (auto it = this->sprite_pal_ids.begin(); it != this->sprite_pal_ids.end(); ) {
+    if (it->second == pal_slot) {
+      NF_UnloadSpritePal(pal_slot);
+      it = this->sprite_pal_ids.erase(it);
+    } else {
+      ++it;
+    }
+  }
+
   // Load sprite graphics and palette from NitroFS into RAM:
   NF_LoadSpriteGfx(file_path.c_str(), gfx_slot, width, height);
   NF_LoadSpritePal(file_path.c_str(), pal_slot);

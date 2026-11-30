@@ -288,8 +288,25 @@ void LevelScene::spawn_platforms(void) {
   NF_Sort3dSprites();
 }
 
+void LevelScene::cleanup_whip(void) {
+  if (NF_3DSPRITE[WHIP_SPRITE_SLOT].inuse) {
+    NF_Delete3dSprite(WHIP_SPRITE_SLOT);
+  }
+
+  if (this->whip_entity.is_alive()) {
+    this->whip_entity.remove_component<SpriteComponent>();
+    this->whip_entity.delete_entity();
+  }
+  this->whip_entity = Entity();
+}
+
 void LevelScene::cleanup_room_entities(void) {
   Registry* registry = Game::get_instance()->get_registry();
+
+  this->cleanup_whip();
+  this->is_attacking = false;
+  this->attack_timer = 0;
+  this->whip_hit_entities.clear();
 
   for (auto& menace : this->active_menaces) {
     if (menace.has_component<SpriteComponent>()) {
@@ -459,6 +476,9 @@ void LevelScene::on_enter(void) {
   this->menaces_defeated_count = 0;
   this->menace_spawn_timer = 30;
   this->shoot_cooldown = 0;
+  this->is_attacking = false;
+  this->attack_timer = 0;
+  this->whip_hit_entities.clear();
   this->last_update_tick = 0;
   this->room_has_boss = false;
   this->boss_max_hp = 0;
@@ -566,27 +586,28 @@ void LevelScene::update(float delta_time) {
   Registry* registry = game->get_registry();
   EventManager* event_manager = game->get_event_manager();
 
-  if (this->invincibility_timer > 0) {
-    this->invincibility_timer--;
-  }
-
   // Update the engine systems:
   event_manager->reset();
   registry->get_system<DamageSystem>().subscribe_to_collision_event(*event_manager);
 
   registry->update();
 
-  // If player died from collision / damage:
+  // If player died (health reached 0), return to title screen:
   if (!this->player.is_alive()) {
-    if (this->invincibility_timer > 0) {
-      this->spawn_player(this->last_safe_x, this->last_safe_y);
-    } else if (this->player_lives > 1) {
-      this->player_lives--;
-      this->invincibility_timer = 60;  // 1 second of invincibility frames
-      this->spawn_player(this->last_safe_x, this->last_safe_y);
+    game->get_scene_manager()->switch_to("title");
+    return;
+  }
+
+  // Sync player_lives and invincibility blinking timer from HealthComponent:
+  if (this->player.has_component<HealthComponent>()) {
+    const auto& health = this->player.get_component<HealthComponent>();
+    this->player_lives = health.health;
+    if (health.last_damage_frame > 0 &&
+        (global_frame_counter - health.last_damage_frame < health.invincibility_frames)) {
+      this->invincibility_timer = static_cast<u8>(
+          health.invincibility_frames - (global_frame_counter - health.last_damage_frame));
     } else {
-      game->get_scene_manager()->switch_to("title");
-      return;
+      this->invincibility_timer = 0;
     }
   }
 
@@ -630,17 +651,21 @@ void LevelScene::update(float delta_time) {
   registry->get_system<CollisionSystem>().update(*event_manager);
   registry->get_system<MovementSystem>().update(delta_time);
 
-  // If collision in this frame killed the player:
+  // If collision in this frame reduced player health to 0, return to title screen:
   if (!this->player.is_alive()) {
-    if (this->invincibility_timer > 0) {
-      this->spawn_player(this->last_safe_x, this->last_safe_y);
-    } else if (this->player_lives > 1) {
-      this->player_lives--;
-      this->invincibility_timer = 60;
-      this->spawn_player(this->last_safe_x, this->last_safe_y);
+    game->get_scene_manager()->switch_to("title");
+    return;
+  }
+
+  if (this->player.has_component<HealthComponent>()) {
+    const auto& health = this->player.get_component<HealthComponent>();
+    this->player_lives = health.health;
+    if (health.last_damage_frame > 0 &&
+        (global_frame_counter - health.last_damage_frame < health.invincibility_frames)) {
+      this->invincibility_timer = static_cast<u8>(
+          health.invincibility_frames - (global_frame_counter - health.last_damage_frame));
     } else {
-      game->get_scene_manager()->switch_to("title");
-      return;
+      this->invincibility_timer = 0;
     }
   }
 
@@ -753,11 +778,13 @@ void LevelScene::spawn_player(s16 spawn_x, s16 spawn_y) {
   Registry* registry = game->get_registry();
   AssetManager* asset_manager = game->get_asset_manager();
 
-  if (this->player.is_alive()) {
+  if (this->player.has_component<SpriteComponent>()) {
     this->player.remove_component<SpriteComponent>();
-    this->player.delete_entity();
-    registry->update();
   }
+  if (this->player.is_alive()) {
+    this->player.delete_entity();
+  }
+  registry->update();
 
   const std::string& sprite_id = this->level_data.player.sprite_id;
   u16 player_gfx_id = asset_manager->get_gfx_id(sprite_id);
@@ -799,7 +826,7 @@ void LevelScene::spawn_player(s16 spawn_x, s16 spawn_y) {
     this->player_width,
     this->player_height
   );
-  this->player.add_component<HealthComponent>(1, 1);
+  this->player.add_component<HealthComponent>(this->player_lives, this->player_lives, 60);
 
   registry->update();
 
@@ -1066,6 +1093,182 @@ void LevelScene::update_platformer_physics(TransformComponent& transform) {
   this->is_grounded = landed;
 }
 
+void LevelScene::start_whip_attack(void) {
+  this->cleanup_whip();
+  this->is_attacking = true;
+  this->attack_timer = 0;
+  this->whip_hit_entities.clear();
+}
+
+void LevelScene::update_whip_attack(void) {
+  static constexpr u16 ATTACK_F1_END = 9;        // Ticks 0..8: Hugh Attack Frame 1 (sheet index 4)
+  static constexpr u16 ATTACK_F2_END = 18;       // Ticks 9..17: Hugh Attack Frame 2 (sheet index 5)
+  static constexpr u16 WHIP_SUBFRAME_TICKS = 7;  // 7 ticks per whip frame * 3 frames = 21 ticks for Hugh Attack Frame 3
+  static constexpr u16 ATTACK_F3_END = ATTACK_F2_END + (3 * WHIP_SUBFRAME_TICKS);  // Tick 39
+
+  if (!this->is_attacking) {
+    return;
+  }
+
+  if (!this->player.is_alive() || !this->player.has_component<TransformComponent>()) {
+    this->cleanup_whip();
+    this->is_attacking = false;
+    return;
+  }
+
+  // Update Hugh's attack frame (indices 4, 5, 6 in his 7-frame sheet):
+  if (this->player.has_component<AnimationComponent>()) {
+    auto& anim = this->player.get_component<AnimationComponent>();
+    u16 hugh_attack_frame = 6;
+    if (this->attack_timer < ATTACK_F1_END) {
+      hugh_attack_frame = 4;
+    } else if (this->attack_timer < ATTACK_F2_END) {
+      hugh_attack_frame = 5;
+    } else {
+      hugh_attack_frame = 6;
+    }
+    anim.first_frame = hugh_attack_frame;
+    anim.total_frames = 1;
+    anim.current_frame = hugh_attack_frame;
+  }
+
+  // The Vampire Killer whip only appears during Hugh's 3rd attack frame (index 6):
+  if (this->attack_timer >= ATTACK_F2_END && this->attack_timer < ATTACK_F3_END) {
+    const auto& pt = this->player.get_component<TransformComponent>();
+
+    // Appear at the edge of the direction Hugh is pointing, 18 pixels down from his top:
+    s16 whip_x = (this->player_dir_x >= 0)
+                     ? static_cast<s16>(pt.position.x + this->player_width)
+                     : static_cast<s16>(pt.position.x - WHIP_WIDTH);
+    s16 whip_y = static_cast<s16>(pt.position.y + WHIP_OFFSET_Y);
+
+    if (!this->whip_entity.is_alive()) {
+      Game* game = Game::get_instance();
+      Registry* registry = game->get_registry();
+      AssetManager* asset_manager = game->get_asset_manager();
+
+      u16 whip_gfx = asset_manager->get_gfx_id("Vampire_Killer");
+      u16 whip_pal = asset_manager->get_pal_id("Vampire_Killer");
+
+      if (whip_gfx != 255 && whip_pal != 255) {
+        if (NF_3DSPRITE[WHIP_SPRITE_SLOT].inuse) {
+          NF_Delete3dSprite(WHIP_SPRITE_SLOT);
+        }
+
+        NF_Create3dSprite(WHIP_SPRITE_SLOT, whip_gfx, whip_pal,
+                          whip_x - this->camera_x, whip_y - this->camera_y);
+        NF_Rotate3dSprite(WHIP_SPRITE_SLOT, 0, (this->player_dir_x < 0) ? 256 : 0, 0);
+
+        this->whip_entity = registry->create_entity();
+        this->whip_entity.add_component<TransformComponent>(Vec2f(whip_x, whip_y));
+        this->whip_entity.add_component<SpriteComponent>(
+          0, WHIP_SPRITE_SLOT, whip_gfx, whip_pal, WHIP_WIDTH, WHIP_HEIGHT, true, false
+        );
+
+        NF_Sort3dSprites();
+      }
+    } else if (this->whip_entity.has_component<TransformComponent>()) {
+      auto& whip_t = this->whip_entity.get_component<TransformComponent>();
+      whip_t.position.x = whip_x;
+      whip_t.position.y = whip_y;
+      if (NF_3DSPRITE[WHIP_SPRITE_SLOT].inuse) {
+        NF_Rotate3dSprite(WHIP_SPRITE_SLOT, 0, (this->player_dir_x < 0) ? 256 : 0, 0);
+      }
+    }
+
+    // Transition whip through its 3 frames (0 -> 1 -> 2) as Hugh's 3rd attack frame progresses:
+    u16 whip_frame = (this->attack_timer - ATTACK_F2_END) / WHIP_SUBFRAME_TICKS;
+    if (whip_frame > 2) {
+      whip_frame = 2;
+    }
+    if (NF_3DSPRITE[WHIP_SPRITE_SLOT].inuse &&
+        whip_frame <= NF_3DSPRITE[WHIP_SPRITE_SLOT].lastframe) {
+      NF_Set3dSpriteFrame(WHIP_SPRITE_SLOT, whip_frame);
+    }
+
+    // Check melee hitbox overlap of Vampire Killer (32x8) against enemies and destructible props:
+    s32 wx_min = whip_x;
+    s32 wx_max = whip_x + WHIP_WIDTH;
+    s32 wy_min = whip_y;
+    s32 wy_max = whip_y + WHIP_HEIGHT;
+
+    for (auto& enemy : this->active_menaces) {
+      if (!enemy.is_alive() || !enemy.has_component<TransformComponent>() ||
+          !enemy.has_component<HealthComponent>()) {
+        continue;
+      }
+      if (this->whip_hit_entities.find(enemy.get_id()) != this->whip_hit_entities.end()) {
+        continue;
+      }
+
+      const auto& et = enemy.get_component<TransformComponent>();
+      u16 ew = MENACE_WIDTH;
+      u16 eh = MENACE_HEIGHT;
+      if (enemy.has_component<SpriteComponent>()) {
+        ew = enemy.get_component<SpriteComponent>().width;
+        eh = enemy.get_component<SpriteComponent>().height;
+      }
+
+      if (wx_max > et.position.x && wx_min < et.position.x + ew &&
+          wy_max > et.position.y && wy_min < et.position.y + eh) {
+        this->whip_hit_entities.insert(enemy.get_id());
+        auto& health = enemy.get_component<HealthComponent>();
+        health.health -= 40;
+        if (health.health <= 0) {
+          health.health = 0;
+          enemy.delete_entity();
+        }
+      }
+    }
+
+    for (auto& prop : this->active_props) {
+      if (!prop.is_alive() || !prop.has_component<PropComponent>() ||
+          !prop.has_component<TransformComponent>() || !prop.has_component<HealthComponent>()) {
+        continue;
+      }
+      if (!prop.get_component<PropComponent>().is_destructible) {
+        continue;
+      }
+      if (this->whip_hit_entities.find(prop.get_id()) != this->whip_hit_entities.end()) {
+        continue;
+      }
+
+      const auto& pr_t = prop.get_component<TransformComponent>();
+      u16 pw = 32;
+      u16 ph = 32;
+      if (prop.has_component<SpriteComponent>()) {
+        pw = prop.get_component<SpriteComponent>().width;
+        ph = prop.get_component<SpriteComponent>().height;
+      }
+
+      if (wx_max > pr_t.position.x && wx_min < pr_t.position.x + pw &&
+          wy_max > pr_t.position.y && wy_min < pr_t.position.y + ph) {
+        this->whip_hit_entities.insert(prop.get_id());
+        auto& health = prop.get_component<HealthComponent>();
+        health.health -= 40;
+        if (health.health <= 0) {
+          health.health = 0;
+          prop.delete_entity();
+        }
+      }
+    }
+  }
+
+  this->attack_timer++;
+  if (this->attack_timer >= ATTACK_F3_END) {
+    this->cleanup_whip();
+    this->is_attacking = false;
+    this->attack_timer = 0;
+
+    if (this->player.has_component<AnimationComponent>()) {
+      auto& anim = this->player.get_component<AnimationComponent>();
+      anim.first_frame = 0;
+      anim.total_frames = 1;
+      anim.current_frame = 0;
+    }
+  }
+}
+
 void LevelScene::update_player_input(void) {
   if (!this->player.has_component<TransformComponent>()) {
     return;
@@ -1079,15 +1282,19 @@ void LevelScene::update_player_input(void) {
   s16 move_dx = 0;
   s16 move_dy = 0;
 
-  // Apply horizontal movement:
-  if (controller_manager->is_action_activated("Move Left") || (keys & KEY_LEFT)) {
-    transform.position.x -= this->player_speed;
-    move_dx -= 1;
-  }
+  // Apply horizontal movement (locked while Hugh is performing a whip attack in platformer mode):
+  bool can_move_horizontally = !(this->level_data.platformer && this->is_attacking);
 
-  if (controller_manager->is_action_activated("Move Right") || (keys & KEY_RIGHT)) {
-    transform.position.x += this->player_speed;
-    move_dx += 1;
+  if (can_move_horizontally) {
+    if (controller_manager->is_action_activated("Move Left") || (keys & KEY_LEFT)) {
+      transform.position.x -= this->player_speed;
+      move_dx -= 1;
+    }
+
+    if (controller_manager->is_action_activated("Move Right") || (keys & KEY_RIGHT)) {
+      transform.position.x += this->player_speed;
+      move_dx += 1;
+    }
   }
 
   // Horizontal collision against interior solid WALLs:
@@ -1130,7 +1337,8 @@ void LevelScene::update_player_input(void) {
   }
 
   if (this->level_data.platformer) {
-    if (move_dx != 0) {
+    // Only flip Hugh's facing direction when not mid-whip swing:
+    if (move_dx != 0 && !this->is_attacking) {
       this->player_dir_x = move_dx;
       this->player_dir_y = 0;
       if (NF_3DSPRITE[0].inuse) {
@@ -1138,14 +1346,15 @@ void LevelScene::update_player_input(void) {
       }
     }
 
-    // Switch between Idle (frame 0) and Walking loop (frames 1..3):
-    if (this->player.has_component<AnimationComponent>() &&
+    // Switch between Idle (frame 0) and Walking loop (frames 1..3) when not attacking:
+    if (!this->is_attacking &&
+        this->player.has_component<AnimationComponent>() &&
         this->level_data.player.num_frames >= 4) {
       auto& anim = this->player.get_component<AnimationComponent>();
       if (move_dx != 0) {
         if (anim.first_frame != 1) {
           anim.first_frame = 1;
-          anim.total_frames = this->level_data.player.num_frames - 1;
+          anim.total_frames = 3;
           anim.current_frame = 1;
           anim.start_time = global_frame_counter;
         }
@@ -1159,6 +1368,7 @@ void LevelScene::update_player_input(void) {
     }
 
     this->update_platformer_physics(transform);
+    this->update_whip_attack();
   } else {
     // Non-platformer vertical movement (top-down / shmup / free-roam):
     if (controller_manager->is_action_activated("Move Up") || (keys & KEY_UP)) {
@@ -1204,12 +1414,19 @@ void LevelScene::update_player_input(void) {
   this->last_safe_x = static_cast<s16>(transform.position.x);
   this->last_safe_y = static_cast<s16>(transform.position.y);
 
-  // Handle shooting / attacking:
+  // Handle shooting / Vampire Killer whip attack:
   if (this->shoot_cooldown > 0) {
     this->shoot_cooldown--;
   }
 
-  if (controller_manager->is_action_activated("Shoot") || (keys & (KEY_Y))) {
+  if (this->level_data.platformer && this->level_data.player.num_frames >= 7) {
+    if (!this->is_attacking &&
+        ((this->frame_keys_pressed & KEY_Y) ||
+         controller_manager->is_action_activated("Shoot") ||
+         (keys & KEY_Y))) {
+      this->start_whip_attack();
+    }
+  } else if (controller_manager->is_action_activated("Shoot") || (keys & (KEY_Y))) {
     if (this->shoot_cooldown == 0) {
       this->shoot_bullet();
       this->shoot_cooldown = 12;  // Rate limit between shots (~5 shots/sec).
