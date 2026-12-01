@@ -50,9 +50,19 @@ class EventManager {
  public:
   EventManager(void) {}
 
-  ~EventManager(void) {}
+  ~EventManager(void) {
+    this->reset();
+  }
 
   void reset(void) {
+    for (auto& [type, handlers] : this->subscribers) {
+      if (handlers != nullptr) {
+        for (auto* callback : *handlers) {
+          delete callback;
+        }
+        delete handlers;
+      }
+    }
     this->subscribers.clear();
   }
 

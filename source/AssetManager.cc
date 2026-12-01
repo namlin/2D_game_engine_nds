@@ -69,23 +69,11 @@ void AssetManager::load_tiled_bg(const std::string& bg_id,
     this->loaded_tiled_bgs.erase(it);
   }
 
-  NF_LoadTiledBg(file_path.c_str(), bg_id.c_str(), width, height);
+  // Ensure width and height are multiples of 256 as required by NF_LoadTiledBg:
+  u16 aligned_w = (width < 256) ? 256 : static_cast<u16>(((width + 255) / 256) * 256);
+  u16 aligned_h = (height < 256) ? 256 : static_cast<u16>(((height + 255) / 256) * 256);
 
-  // Ensure NF_TILEDBG width/height match actual loaded .map buffer size so NFlib never reads out of bounds:
-  for (u8 slot = 0; slot < NF_SLOTS_TBG; slot++) {
-    if (!NF_TILEDBG[slot].available && strcmp(NF_TILEDBG[slot].name, bg_id.c_str()) == 0) {
-      u32 blocks_y = (height >= 256) ? (height / 256) : 1;
-      u32 total_blocks = NF_TILEDBG[slot].mapsize / 2048;
-      if (total_blocks > 0 && blocks_y > 0) {
-        u16 actual_width = static_cast<u16>((total_blocks / blocks_y) * 256);
-        if (actual_width >= 256 && actual_width != NF_TILEDBG[slot].width) {
-          NF_TILEDBG[slot].width = actual_width;
-        }
-      }
-      break;
-    }
-  }
-
+  NF_LoadTiledBg(file_path.c_str(), bg_id.c_str(), aligned_w, aligned_h);
   this->loaded_tiled_bgs[bg_id] = file_path;
 }
 

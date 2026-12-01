@@ -199,14 +199,6 @@ void Game::render(void) {
 
   glFlush(0);
 
-  // Flush NFlib's shadow OAM buffer to the DS hardware OAM registers.
-  // Screen 0 = Top Display, Screen 1 = Bottom Display.
-  NF_SpriteOamSet(0);
-  NF_SpriteOamSet(1);
-
-  oamUpdate(&oamMain);
-  oamUpdate(&oamSub);
-
   // Synchronize to frame refresh (~60 FPS VBlank interrupt):
   swiWaitForVBlank();
 

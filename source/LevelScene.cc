@@ -541,6 +541,12 @@ void LevelScene::on_exit(void) {
   this->current_room = nullptr;
   this->current_bgm_path.clear();
 
+  // Unload level assets from RAM and 3D VRAM so switching scenes never leaks or fragments memory:
+  AssetManager* asset_manager = Game::get_instance()->get_asset_manager();
+  if (asset_manager != nullptr) {
+    asset_manager->clear_assets();
+  }
+
   // Stop gameplay BGM when leaving the level scene:
   AudioStreamer* audio_streamer = Game::get_instance()->get_audio_streamer();
   if (audio_streamer != nullptr) {
@@ -701,10 +707,6 @@ void LevelScene::update(float delta_time) {
 
   // Update bottom screen stats:
   this->update_ui();
-
-  // Push updated sprite transformations to OAM VRAM:
-  NF_SpriteOamSet(0);  // Top screen OAM update.
-  NF_SpriteOamSet(1);  // Bottom screen OAM update.
 }
 
 void LevelScene::update_camera(void) {
@@ -1219,6 +1221,10 @@ void LevelScene::update_whip_attack(void) {
           !enemy.has_component<HealthComponent>()) {
         continue;
       }
+      if (enemy.has_component<EnemyComponent>() &&
+          enemy.get_component<EnemyComponent>().dying_timer > 0) {
+        continue;
+      }
       if (this->whip_hit_entities.find(enemy.get_id()) != this->whip_hit_entities.end()) {
         continue;
       }
@@ -1238,7 +1244,15 @@ void LevelScene::update_whip_attack(void) {
         health.health -= 40;
         if (health.health <= 0) {
           health.health = 0;
-          enemy.delete_entity();
+          if (enemy.has_component<EnemyComponent>()) {
+            auto& ec = enemy.get_component<EnemyComponent>();
+            if (ec.dying_timer == 0) {
+              ec.dying_timer = 30;
+              enemy.remove_component<CircleColliderComponent>();
+            }
+          } else {
+            enemy.delete_entity();
+          }
         }
       }
     }
@@ -1735,12 +1749,58 @@ void LevelScene::update_menaces(void) {
       continue;
     }
 
+    // Check if Menace is playing its damage/death blinking animation:
+    if (menace_entity.has_component<EnemyComponent>()) {
+      auto& enemy_comp = menace_entity.get_component<EnemyComponent>();
+      if (enemy_comp.dying_timer > 0) {
+        if (menace_entity.has_component<RigidBodyComponent>()) {
+          auto& rb = menace_entity.get_component<RigidBodyComponent>();
+          rb.velocity.x = 0;
+          rb.velocity.y = 0;
+        }
+        enemy_comp.dying_timer--;
+        if (menace_entity.has_component<SpriteComponent>()) {
+          u8 slot = menace_entity.get_component<SpriteComponent>().id;
+          if (slot < NF_3DSPRITES && NF_3DSPRITE[slot].inuse) {
+            NF_Show3dSprite(slot, (enemy_comp.dying_timer % 4) < 2);
+          }
+        }
+        if (enemy_comp.dying_timer == 0) {
+          if (menace_entity.has_component<SpriteComponent>()) {
+            u8 slot = menace_entity.get_component<SpriteComponent>().id;
+            if (slot < NF_3DSPRITES && NF_3DSPRITE[slot].inuse) {
+              NF_Show3dSprite(slot, true);
+              NF_Scale3dSprite(slot, 64, 64);
+              NF_Delete3dSprite(slot);
+            }
+            menace_entity.remove_component<SpriteComponent>();
+            this->free_menace_slots.push_back(slot);
+          }
+          menace_entity.delete_entity();
+          this->menaces_defeated_count++;
+          it = this->active_menaces.erase(it);
+        } else {
+          ++it;
+        }
+        continue;
+      }
+    }
+
     auto& transform = menace_entity.get_component<TransformComponent>();
+    s32 ew = MENACE_WIDTH;
+    s32 eh = MENACE_HEIGHT;
+    u8 enemy_slot = 255;
+    if (menace_entity.has_component<SpriteComponent>()) {
+      const auto& sc = menace_entity.get_component<SpriteComponent>();
+      ew = sc.width;
+      eh = sc.height;
+      enemy_slot = sc.id;
+    }
 
     // Check if Menace traveled outside room/world limits:
-    if (transform.position.x < -static_cast<s32>(MENACE_WIDTH) ||
+    if (transform.position.x < -ew ||
         transform.position.x > max_w + 64 ||
-        transform.position.y < -32 ||
+        transform.position.y < -eh ||
         transform.position.y > max_h + 32) {
 
       if (menace_entity.has_component<SpriteComponent>()) {
@@ -1775,12 +1835,8 @@ void LevelScene::update_menaces(void) {
         rb.velocity.x = 0;
         rb.velocity.y = 0;
 
-        s32 bw = 64;
-        s32 bh = 64;
-        if (menace_entity.has_component<SpriteComponent>()) {
-          bw = menace_entity.get_component<SpriteComponent>().width;
-          bh = menace_entity.get_component<SpriteComponent>().height;
-        }
+        s32 bw = ew;
+        s32 bh = eh;
 
         s32 min_x = (this->current_room != nullptr) ? ROOM_WALL_THICKNESS : 8;
         s32 max_x = (this->current_room != nullptr)
@@ -1843,9 +1899,35 @@ void LevelScene::update_menaces(void) {
 
         transform.position.x = std::clamp<s32>(transform.position.x, min_x, max_x);
         transform.position.y = std::clamp<s32>(transform.position.y, min_y, max_y);
+      } else if (has_player && enemy.homing && this->level_data.platformer) {
+        // Grounded platformer walker (e.g. Disc_Armor): walks slowly towards the player along the floor:
+        rb.velocity.x = 0;
+        rb.velocity.y = 0;
+
+        s32 enemy_cx = transform.position.x + (ew / 2);
+        s32 dx = player_center.x - enemy_cx;
+
+        // Walk slowly horizontally towards the player (1 px every 2 frames when speed <= 35, else 1 px/frame):
+        bool should_step = (enemy.speed >= 45) || ((global_frame_counter % 2) == 0);
+        if (should_step && std::abs(dx) > 2) {
+          s32 dir = (dx > 0) ? 1 : -1;
+          transform.position.x += dir;
+
+          if (enemy_slot < NF_3DSPRITES && NF_3DSPRITE[enemy_slot].inuse) {
+            NF_Rotate3dSprite(enemy_slot, 0, (dir > 0) ? 256 : 0, 0);
+          }
+        }
+
+        s32 min_x = (this->current_room != nullptr) ? ROOM_WALL_THICKNESS : 0;
+        s32 max_x = (this->current_room != nullptr)
+                        ? (max_w - ROOM_WALL_THICKNESS - ew)
+                        : (max_w - ew);
+        if (max_x >= min_x) {
+          transform.position.x = std::clamp<s32>(transform.position.x, min_x, max_x);
+        }
       } else if (has_player && enemy.homing) {
-        s32 menace_cx = transform.position.x + (MENACE_WIDTH / 2);
-        s32 menace_cy = transform.position.y + (MENACE_HEIGHT / 2);
+        s32 menace_cx = transform.position.x + (ew / 2);
+        s32 menace_cy = transform.position.y + (eh / 2);
 
         s32 dx = player_center.x - menace_cx;
         s32 dy = player_center.y - menace_cy;
@@ -1864,7 +1946,7 @@ void LevelScene::update_menaces(void) {
 
         if (transform.position.x <= left_bound && rb.velocity.x < 0) {
           rb.velocity.x = enemy.speed;
-        } else if (transform.position.x + MENACE_WIDTH >= right_bound && rb.velocity.x > 0) {
+        } else if (transform.position.x + ew >= right_bound && rb.velocity.x > 0) {
           rb.velocity.x = -enemy.speed;
         }
       }

@@ -49,6 +49,13 @@ class DamageSystem : public System {
       return;
     }
 
+    // Ignore collision if enemy is already in its dying blink animation:
+    Entity hazard = a_is_enemy_or_prop ? a : b;
+    if (hazard.has_component<EnemyComponent>() &&
+        hazard.get_component<EnemyComponent>().dying_timer > 0) {
+      return;
+    }
+
     // Player vs Enemy or Prop:
     Entity player = a_is_enemy_or_prop ? b : a;
     if (player.has_component<HealthComponent>()) {
@@ -118,9 +125,17 @@ class DamageSystem : public System {
     // Destroy the bullet upon impact:
     projectile.delete_entity();
 
-    // Destroy target once health reaches 0:
+    // Destroy target once health reaches 0 (enemies play a damage blinking death animation first):
     if (health.health <= 0) {
-      target.delete_entity();
+      if (target.has_component<EnemyComponent>()) {
+        auto& enemy = target.get_component<EnemyComponent>();
+        if (enemy.dying_timer == 0) {
+          enemy.dying_timer = 30;
+          target.remove_component<CircleColliderComponent>();
+        }
+      } else {
+        target.delete_entity();
+      }
     }
   }
 };
