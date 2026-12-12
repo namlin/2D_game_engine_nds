@@ -179,6 +179,14 @@ void Game::process_input(void) {
     return;
   }
 
+  // L + R stops any active game/level and returns to the main menu:
+  if ((((keys_held | keys_pressed) & (KEY_L | KEY_R)) == (KEY_L | KEY_R)) &&
+      (keys_pressed & (KEY_L | KEY_R)) &&
+      this->scene_manager->get_current_scene_name() != "title") {
+    this->scene_manager->switch_to("title");
+    return;
+  }
+
   this->scene_manager->process_input(keys_pressed, keys_released, keys_held, touch);
 }
 
