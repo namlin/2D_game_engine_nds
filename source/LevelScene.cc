@@ -2025,8 +2025,9 @@ void LevelScene::update_ui(void) {
     printf("\x1b[5;2HControls:");
     printf("\x1b[6;4H- D-Pad : Move Player      ");
     printf("\x1b[7;4H- Y     : Shoot            ");
-    printf("\x1b[8;4H- START : Pause (B: Title) ");
-    printf("\x1b[9;4H- SELECT: Shutdown Console ");
+    printf("\x1b[8;4H- START : Pause / Resume   ");
+    printf("\x1b[9;4H- L + R : Return to Menu   ");
+    printf("\x1b[10;4H- SELECT: Shutdown Console ");
     printf("\x1b[11;2H------------------------------");
 
     if (this->level_data.free_roam) {
@@ -2038,13 +2039,18 @@ void LevelScene::update_ui(void) {
       printf("\x1b[15;2HWorld Props: %2d               ", static_cast<int>(this->active_props.size()));
     } else {
       printf("\x1b[12;2HPlayer Lives   : %2d           ", this->player_lives);
-      printf("\x1b[13;2HActive Enemies : %2d / %2d      ",
+      printf("\x1b[13;2HActive Menaces : %2d / %2d      ",
              static_cast<int>(this->active_menaces.size()),
              static_cast<int>(this->level_data.spawner.max_active));
-      printf("\x1b[14;2HDefeated Goal  : %2lu / %2lu      ",
-             this->menaces_defeated_count,
-             this->level_data.target_score);
-      printf("\x1b[15;2HActive Props   : %2d            ", static_cast<int>(this->active_props.size()));
+      if (this->level_data.target_score > 0) {
+        printf("\x1b[14;2HDefeated Goal  : %2lu / %2lu      ",
+               this->menaces_defeated_count,
+               this->level_data.target_score);
+        printf("\x1b[15;2HActive Props   : %2d            ", static_cast<int>(this->active_props.size()));
+      } else {
+        printf("\x1b[14;2HDefeated Score : %4lu         ", this->menaces_defeated_count);
+        printf("\x1b[15;2HActive Bullets : %2d           ", static_cast<int>(this->active_bullets.size()));
+      }
     }
   }
 
